@@ -73,7 +73,7 @@ if sys.platform == "win32":
 
 truststore.inject_into_ssl()
 
-from Libs.app_paths import config_path, is_frozen_build, is_macos_app_bundle, user_data_dir
+from Libs.app_paths import config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
 from Libs.fluent_ui import (
     CheckBox as QCheckBox, ComboBox as QComboBox, EditableComboBox, LineEdit as QLineEdit,
     PlainTextEdit as QPlainTextEdit,
@@ -2864,7 +2864,7 @@ def _app_executable_path():
 def _runtime_logs_dir():
     # macOS .app bundles keep logs with the other user data; the bundle
     # itself is not a durable, writable location.
-    base = user_data_dir() if is_macos_app_bundle() else _runtime_base_dir()
+    base = app_home_dir() if is_macos_app_bundle() else _runtime_base_dir()
     preferred = os.path.join(base, "logs")
     try:
         os.makedirs(preferred, exist_ok=True)

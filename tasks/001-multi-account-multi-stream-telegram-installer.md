@@ -16,7 +16,8 @@ Memory áp dụng: không có. Repo chưa có `AGENTS.md` / `docs/agent-memory/`
 
 ## Baseline test (điền ở T1)
 
-- Ngày chạy: 2026-11-27 (`.venv` Python 3.11.9, toàn bộ `scriptsun_tests.py`)
+- Ngày chạy: 2026-11-27 (`.venv` Python 3.11.9, toàn bộ `scripts
+un_tests.py`)
 - Module fail sẵn trước khi sửa: không có — 20/20 module pass.
 
 ---
@@ -46,7 +47,7 @@ Memory áp dụng: không có. Repo chưa có `AGENTS.md` / `docs/agent-memory/`
 
 ---
 
-## [ ] T2 — `app_paths`: thư mục dữ liệu cấu hình được, logs cục bộ, ghi JSON atomic
+## [x] T2 — `app_paths`: thư mục dữ liệu cấu hình được, logs cục bộ, ghi JSON atomic
 
 Depends: T1
 
@@ -72,6 +73,8 @@ Depends: T1
   - Cập nhật import ở `:76`.
 
 **Chỉ sửa:** `Libs/app_paths.py`, `TiktokStreamKeyGenerator.py` (chỉ import `:76` và `_runtime_logs_dir`), `tests/test_app_paths.py` (mới).
+
+**Kết quả:** `test_app_paths` (9 test) + `test_client_modes` + `test_release_build` + `test_error_reporting` pass; reviewer Sonnet: APPROVE, finding dọn `.tmp` mọi lỗi đã sửa. Lưu ý cho task sau: `save_config` (`TiktokStreamKeyGenerator.py` ~`:6613`) còn `os.makedirs(dirname(CONFIG_PATH))` có thể tạo thư mục rỗng khi ổ OneDrive chưa mount → T4 chuyển sang `atomic_write_json` và T11 chặn bằng `data_dir_available()`.
 
 **Verification:** `.venv\Scripts\python scripts\run_tests.py test_app_paths test_client_modes test_release_build`
 
