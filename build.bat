@@ -3,8 +3,8 @@ rem Build the Windows installer (artifacts\TiktokStreamKeyGenerator-Setup-<versi
 rem   build.bat            version taken from _version.py
 rem   build.bat 1.2.0      explicit version
 rem   build.bat --update   reinstall the build requirements first (can be combined with a version)
-rem Needs Python 3.11+, Inno Setup 6 and (optionally) _telegram_secret.py next to this file.
-rem The first build is slow: Nuitka downloads its C compiler and compiles the whole app (many minutes).
+rem Needs Python 3.11+, Visual Studio Build Tools (C++ / MSVC), Inno Setup 6 and (optionally) _telegram_secret.py next to this file.
+rem The first build is slow: Nuitka compiles the whole app with MSVC (many minutes).
 cd /d "%~dp0"
 
 set "UPDATE="
@@ -37,7 +37,7 @@ if not defined VERSION (
 )
 if not defined VERSION goto fail
 
-".venv-build\Scripts\python.exe" scripts\build_release.py --version "%VERSION%" --installer
+".venv-build\Scripts\python.exe" scripts\build_release.py --version "%VERSION%" --compiler msvc --installer
 if errorlevel 1 goto fail
 
 echo.

@@ -40,7 +40,7 @@ def validate_version(value):
     return value
 
 
-def nuitka_command(version, build_type, system=None):
+def nuitka_command(version, build_type, system=None, compiler='clang'):
     system = system or platform.system()
     args = [sys.executable, '-m', 'nuitka', '--assume-yes-for-downloads',
             '--standalone', '--enable-plugin=pyside6', '--show-progress',
@@ -56,7 +56,8 @@ def nuitka_command(version, build_type, system=None):
     else:
         print('Warning: _telegram_secret.py is missing; this build will have no Telegram alerts.')
     if system == 'Windows':
-        args += ['--clang', '--windows-icon-from-ico=assets/app-icon.ico',
+        # CI uses Clang; local builds can use plain MSVC Build Tools without the Clang component.
+        args += ['--clang' if compiler == 'clang' else '--msvc=latest', '--windows-icon-from-ico=assets/app-icon.ico',
                  '--company-name=Loukious', '--product-name=TikTok Stream Key Generator',
                  f'--file-version={version}', f'--product-version={version}',
                  '--file-description=TikTok Stream Key Generator']
@@ -182,6 +183,7 @@ def main():
     parser.add_argument('--build-type', choices=('Release', 'Debug'), default='Release')
     parser.add_argument('--package-only', action='store_true')
     parser.add_argument('--signing', choices=('unsigned', 'test-signing', 'release-signing'), default='unsigned')
+    parser.add_argument('--compiler', choices=('clang', 'msvc'), default='clang', help='Windows C compiler')
     parser.add_argument('--installer', action='store_true', help='also build the Inno Setup installer (Windows)')
     parser.add_argument('--installer-only', action='store_true', help='build only the installer from an existing bundle')
     args = parser.parse_args()
@@ -199,7 +201,7 @@ def main():
         package(args.version, args.build_type, args.signing)
         return
     (ROOT / '_version.py').write_text(f'__version__ = "{args.version}"\n', encoding='utf-8')
-    subprocess.run(nuitka_command(args.version, args.build_type), check=True)
+    subprocess.run(nuitka_command(args.version, args.build_type, compiler=args.compiler), check=True)
     if not executable_path().is_file():
         raise RuntimeError('Nuitka did not produce the expected executable')
     add_ffmpeg(bundle_path())

@@ -1,5 +1,7 @@
 # TikTok Live Stream Key Generator for OBS Studio
 
+> **Fork notice:** this is a fork of [Loukious/TikTokStreamKeyGenerator](https://github.com/Loukious/TikTokStreamKeyGenerator). It adds multiple accounts, background streams that keep running after the window closes, Telegram alerts, a movable data folder and a Windows installer. Original work and the RapidAPI signer are by Loukious; links to Loukious's projects below are kept for reference.
+
 This project creates a TikTok LIVE room and gives OBS an RTMP target through a local FFmpeg proxy. OBS does not stream directly to TikTok; it streams to the local proxy, and the proxy forwards the stream with the metadata TikTok expects.
 
 ## Stream to TikTok directly from OBS
@@ -17,8 +19,6 @@ This project creates a TikTok LIVE room and gives OBS an RTMP target through a l
 Requires OBS **32.2.1 or newer**. On Windows, use **Installer.exe** or the standard ZIP for OBS **33+**, and **OBS32.zip** for OBS **32.2.1**. Native LIVE Studio/Android connections require the [RapidAPI signer](https://rapidapi.com/Loukious/api/tiktok-live-studio-api-signer1); Streamlabs connections require Streamlabs TikTok LIVE access. Dual layout also requires account eligibility.
 
 For a standalone Streamlabs tool, see [StreamLabsTikTokStreamKeyGenerator](https://github.com/Loukious/StreamLabsTikTokStreamKeyGenerator). This project remains available for its standalone LIVE Studio/Android workflow, local FFmpeg proxy, chat, and other app controls.
-
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://buymeacoffee.com/loukious)
 
 ## Screenshots
 
@@ -101,9 +101,7 @@ whether a failure belongs to RapidAPI.
 
 ## Installation
 
-Download the latest release from:
-
-https://github.com/Loukious/TikTokStreamKeyGenerator/releases/latest
+This fork has no prebuilt release yet. On Windows, build the installer yourself with `build.bat` (see [Windows: build the installer](#windows-build-the-installer) below). The releases of the original project do not include this fork's features.
 
 Or run from source:
 
@@ -123,7 +121,7 @@ Double-click `run.bat` (or run it from a terminal). The first run creates `.venv
 
 ### Windows: build the installer
 
-Requires Python 3.11+ and [Inno Setup](https://jrsoftware.org/isdl.php) 6.3 or newer. Double-click `build.bat` (or run `build.bat 1.2.0` to pick the version; it defaults to `_version.py`). It creates `.venv-build`, installs `requirements-build.txt`, compiles the app with Nuitka, runs the packaged smoke test and then Inno Setup. `build.bat --update` reinstalls the build requirements. The first build is slow because Nuitka downloads its compiler.
+Requires Python 3.11+, [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio) with the **Desktop development with C++** workload (MSVC; the Clang component is not needed) and [Inno Setup](https://jrsoftware.org/isdl.php) 6.3 or newer. Double-click `build.bat` (or run `build.bat 1.2.0` to pick the version; it defaults to `_version.py`). It creates `.venv-build`, installs `requirements-build.txt`, compiles the app with Nuitka, runs the packaged smoke test and then Inno Setup. `build.bat --update` reinstalls the build requirements. The first build is slow (Nuitka compiles the whole app with MSVC).
 
 The installer is `artifacts\TiktokStreamKeyGenerator-Setup-<version>.exe`. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\TikTokStreamKeyGenerator`. Uninstalling keeps your data folder. Local builds are not code-signed, so Windows SmartScreen will warn on first run. To update, end every live first (closing the panel does not stop them, and Setup waits until the app and all background agents have exited), then close the app when Setup asks.
 

@@ -85,6 +85,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('--product-name=TikTok Stream Key Generator', args)
             self.assertIn('--nofollow-import-to=DevTools,tests,pytest', args)
             self.assertEqual('--windows-console-mode=disable' in args, kind == 'Release')
+        msvc = build.nuitka_command('1.2.3', 'Release', 'Windows', compiler='msvc')
+        self.assertIn('--msvc=latest', msvc)
+        self.assertNotIn('--clang', msvc)
 
     def test_telegram_secret_is_compiled_in_only_when_the_file_exists(self):
         with tempfile.TemporaryDirectory() as temp:
