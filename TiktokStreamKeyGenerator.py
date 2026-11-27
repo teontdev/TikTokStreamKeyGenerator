@@ -80,6 +80,7 @@ from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_m
 from Libs.accounts import (AccountLock, AccountStore, AccountStoreError, default_lock_dir, load_cookie_entries,
                            normalize_cookie_payload)
 from Libs import telegram_notify
+from Libs.data_location_ui import DataLocationPage, ensure_data_dir_available, start_new_panel
 from Libs.agent_client import AgentHub
 from Libs.agent_protocol import JsonLineServer, hold_running_mutex, panel_server_name, send_once
 from Libs.fluent_ui import (
@@ -242,14 +243,21 @@ def _application_icon():
 
 CONFIG_PATH = config_path()
 DEFAULT_COOKIES_PATH = os.path.join(os.path.dirname(CONFIG_PATH), "cookies.json")
+
+
+def _refresh_data_paths():
+    """Recompute the data-folder paths after the data_location.json pointer changed (spec 001, 3.9)."""
+    global CONFIG_PATH, DEFAULT_COOKIES_PATH
+    CONFIG_PATH = config_path()
+    DEFAULT_COOKIES_PATH = os.path.join(os.path.dirname(CONFIG_PATH), "cookies.json")
 RAPIDAPI_SIGNER_DOCS_URL = "https://rapidapi.com/Loukious/api/tiktok-live-studio-api-signer1"
 COOKIE_EXPORT_GUIDE_URL = "https://github.com/Loukious/TikTokStreamKeyGenerator#logging-in-with-exported-cookies"
 
 
-def _normalize_configured_path(path, default=DEFAULT_COOKIES_PATH):
+def _normalize_configured_path(path, default=None):
     value = str(path or "").strip()
     if not value:
-        value = default
+        value = default or DEFAULT_COOKIES_PATH  # read at call time: the data folder can change at start-up
     value = os.path.expanduser(value)
     if not os.path.isabs(value):
         # Resolve relative paths against the app's data directory, not the
@@ -270,9 +278,9 @@ def _load_config_file():
         return {}
 
 
-def _configured_cookies_path(default=DEFAULT_COOKIES_PATH):
+def _configured_cookies_path(default=None):
     data = _load_config_file()
-    return _normalize_configured_path(data.get("cookies_path", default), default=default)
+    return _normalize_configured_path(data.get("cookies_path", default or DEFAULT_COOKIES_PATH), default=default)
 
 
 def _configured_rapidapi_key():
@@ -4218,13 +4226,16 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.star_comments_combo.currentIndexChanged.connect(self.update_stream_options_summary)
         self._sync_comment_preferences()
         self._build_notifications_page()
+        self.data_location_page = DataLocationPage(self)
         self.settings_pages = {'account': self.account_panel, 'stream': self.stream_options_panel,
                                'comments': self.comment_preferences_panel,
-                               'notifications': self.notifications_panel}
+                               'notifications': self.notifications_panel,
+                               'data': self.data_location_page.panel}
         for key, title, page in (('account', 'Account', self.account_panel),
                                  ('stream', 'Stream', self.stream_options_panel),
                                  ('comments', 'Comments', self.comment_preferences_panel),
-                                 ('notifications', 'Notifications', self.notifications_panel)):
+                                 ('notifications', 'Notifications', self.notifications_panel),
+                                 ('data', 'Data', self.data_location_page.panel)):
             page.setObjectName(key)
             self.settings_stack.addWidget(page)
             navigation.addItem(key, title)
@@ -4322,6 +4333,18 @@ class StreamKeyGeneratorWindow(AccentWindow):
         text = f'✅ Test message from TikTok Stream Key Generator — {telegram_notify.hostname()}'
         self._run_telegram_task(lambda: telegram_notify.send_message(chat_id, text),
                                 lambda _: self.telegram_status_label.setText('Test message sent.'))
+
+    def restart_panel(self, account_id):
+        """Start a fresh panel on ``account_id`` and quit this one (used after the data folder changed)."""
+        if getattr(self, '_panel_server', None) is not None:
+            self._panel_server.close()
+        if getattr(self, '_panel_lock', None) is not None:
+            self._panel_lock.release()  # the new process must be able to take panel.lock
+        self.agent_hub.close()
+        self._restarting = True  # closeEvent must not ask or refuse while the app quits for a restart
+        if not start_new_panel(account_id):
+            self.show_error("The app could not restart itself. Please open it again.")
+        QApplication.quit()
 
     def open_settings(self, page='stream'):
         self.settings_navigation.setCurrentItem(page if page in self.settings_pages else 'stream')
@@ -7137,6 +7160,12 @@ class StreamKeyGeneratorWindow(AccentWindow):
                 self.update_stream_controls()
 
     def closeEvent(self, event):
+        if getattr(self, '_restarting', False):
+            self._closing = True
+            self.agent_hub.close()
+            self.stop_chat()
+            super().closeEvent(event)
+            return
         if self._foreground_task is not None:
             # Keep room creation/end and protocol restoration atomic. The
             # window remains responsive, and can close after this operation.
@@ -7544,6 +7573,10 @@ def main():
     if not panel_lock.acquire():
         QMessageBox.critical(None, "TikTok Stream Key Generator", "The app is already running.")
         sys.exit(1)
+    if not ensure_data_dir_available():  # after the lock: a second launch must not move the pointer under a running panel
+        panel_lock.release()
+        sys.exit(0)
+    _refresh_data_paths()
     hold_running_mutex()
     try:
         window = StreamKeyGeneratorWindow(account_id)
@@ -7552,6 +7585,7 @@ def main():
         QMessageBox.critical(None, "Accounts file unreadable", f"{exc}\n\nFix or remove accounts.json and restart.")
         sys.exit(1)
     server = JsonLineServer(panel_server_name(), window.handle_panel_request, window)
+    window._panel_server, window._panel_lock = server, panel_lock
     if not server.start():
         print('Panel pipe could not be opened; a second launch will not reach this window.', file=sys.stderr)
     window.resize(1040, 640)

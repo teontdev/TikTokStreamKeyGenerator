@@ -251,6 +251,96 @@ class AccountStore:
         return [account]
 
 
+def copy_data_dir(src_root, dst_root):
+    """Copy the whole data directory to ``dst_root`` (spec 001, 3.9). ``src_root`` is never modified.
+
+    Never overwrites: a destination that already holds config.json, accounts.json, campaign_views.json or a
+    non-empty accounts/ is refused. Cookies kept outside ``accounts/<id>/`` are pulled into
+    ``dst/accounts/<id>/cookies.json`` and the copied registry is updated to match. Only the files this call
+    wrote are re-read as JSON; on any failure just what this call created is removed, so a retry starts clean.
+    """
+    src_root, dst_root = os.path.abspath(src_root), os.path.abspath(dst_root)
+    if os.path.normcase(src_root) == os.path.normcase(dst_root):
+        raise AccountStoreError("The new data folder is the current one.")
+    dst_accounts = os.path.join(dst_root, "accounts")
+    for name in ("config.json", "accounts.json", "campaign_views.json"):
+        if os.path.exists(os.path.join(dst_root, name)):
+            raise AccountStoreError(f"{dst_root} already contains {name}; it was not changed.")
+    if os.path.isdir(dst_accounts) and os.listdir(dst_accounts):
+        raise AccountStoreError(f"{dst_root} already contains accounts; it was not changed.")
+    created, written = [], []
+
+    def copy_file(source, target):
+        shutil.copy2(source, target)
+        written.append(target)
+
+    try:
+        os.makedirs(dst_root, exist_ok=True)
+        for name in ("config.json", "accounts.json", "campaign_views.json"):
+            source = os.path.join(src_root, name)
+            if os.path.isfile(source):
+                created.append(os.path.join(dst_root, name))
+                copy_file(source, created[-1])
+        src_accounts = os.path.join(src_root, "accounts")
+        if os.path.isdir(src_accounts):
+            if not os.path.exists(dst_accounts):
+                created.append(dst_accounts)
+            shutil.copytree(src_accounts, dst_accounts, dirs_exist_ok=True, copy_function=copy_file,
+                            ignore=shutil.ignore_patterns("_staging"))
+        written.extend(_gather_outside_cookies(src_root, dst_root))
+        for path in written:
+            if path.endswith(".json"):
+                try:
+                    with open(path, encoding="utf-8-sig") as file:
+                        json.load(file)
+                except (OSError, ValueError) as exc:
+                    raise AccountStoreError(f"Copied file {path} could not be read back: {exc}") from exc
+    except BaseException:
+        for path in reversed(created):
+            shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else _remove_quietly(path)
+        raise
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _gather_outside_cookies(src_root, dst_root):
+    """Pull cookies kept outside ``accounts/<id>/`` into the copy; returns the files it wrote."""
+    registry = os.path.join(dst_root, "accounts.json")
+    if not os.path.isfile(registry):
+        return []
+    with open(registry, encoding="utf-8") as file:
+        data = json.load(file)
+    written = []
+    for account in data.get("accounts", []) if isinstance(data, dict) else []:
+        raw = account.get("cookies_path") or ""
+        if not raw or not account.get("id"):
+            continue
+        source = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(src_root, raw))
+        own_dir = os.path.normpath(os.path.join(src_root, "accounts", account["id"]))
+        inside = os.path.normcase(source).startswith(os.path.normcase(own_dir) + os.sep)
+        if not os.path.isfile(source):
+            continue
+        relative = f"accounts/{account['id']}/cookies.json"
+        if inside:
+            # an absolute path into the old folder would keep pointing there after the move
+            if os.path.isabs(raw):
+                account["cookies_path"] = relative if os.path.basename(source).lower() == "cookies.json" else                     f"accounts/{account['id']}/" + os.path.relpath(source, own_dir).replace(os.sep, "/")
+            continue
+        target_dir = os.path.join(dst_root, "accounts", account["id"])
+        os.makedirs(target_dir, exist_ok=True)
+        shutil.copy2(source, os.path.join(target_dir, "cookies.json"))
+        written.append(os.path.join(target_dir, "cookies.json"))
+        account["cookies_path"] = relative
+    app_paths.atomic_write_json(registry, data)
+    written.append(registry)
+    return written
+
+
 def default_lock_dir():
     return os.path.join(app_paths.app_home_dir(), "locks")
 

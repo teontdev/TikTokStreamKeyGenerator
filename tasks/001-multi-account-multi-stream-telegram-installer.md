@@ -536,7 +536,7 @@ Test (patch `requests.post`/`get`; patch `bot_token` bằng token giả):
 
 ---
 
-## [ ] T11 — Đổi thư mục dữ liệu (OneDrive) + kiểm tra lúc khởi động
+## [x] T11 — Đổi thư mục dữ liệu (OneDrive) + kiểm tra lúc khởi động
 
 Depends: T6, T8
 
@@ -568,6 +568,8 @@ Test:
 - Đích đã có `config.json` → lỗi, đích không bị chạm.
 - `_refresh_data_paths()` theo con trỏ mới.
 - `Change…` bị từ chối khi `any_running()` đúng.
+
+**Kết quả:** `test_data_location` (20 test), `test_accounts`, `test_app_paths`, `test_account_binding`, `test_panel_agent`, `test_client_modes` pass. `copy_data_dir` không bao giờ ghi đè: đích đã có `config.json`/`accounts.json`/`campaign_views.json` hoặc `accounts/` không rỗng đều bị từ chối; chỉ đọc lại các file JSON chính call này ghi (không quét cả thư mục đích, tránh đọc file OneDrive chưa tải); lỗi thì chỉ xoá những gì call tạo ra; cookies tuyệt đối trỏ vào thư mục cũ được đổi thành đường dẫn tương đối. Reviewer (Opus) đã sửa: hai lỗi trên; `_normalize_configured_path`/`_configured_cookies_path` lấy `DEFAULT_COOKIES_PATH` lúc gọi (không chụp lúc định nghĩa hàm); hộp thoại khởi động bắt `OSError` của `set_configured_data_dir` và hỏi lại; `restart_panel` báo lỗi khi không spawn được panel mới và đặt `_restarting` để `closeEvent` không hỏi/không từ chối lúc `QApplication.quit()`; nhánh "dùng dữ liệu có sẵn" kiểm tra `AccountStore(target).load()` trước khi đổi con trỏ; hộp thoại khởi động chuyển ra sau `panel_lock.acquire()` (lần mở thứ hai không đổi con trỏ dưới chân panel đang chạy). Còn tồn / ghi nhận: `relaunch_command` lặp lại logic spawn của `AgentHub` (task giới hạn file nên không tách helper chung); hộp thoại "Choose another folder…" chấp nhận thư mục rỗng (đúng spec, app sẽ tạo account trống ở đó); chưa kiểm tay với OneDrive thật.
 
 **Kiểm tay:**
 - Đổi sang thư mục OneDrive → panel tự khởi động lại, dữ liệu còn nguyên, logs vẫn ở cạnh exe.
