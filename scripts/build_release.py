@@ -147,14 +147,54 @@ def package(version, build_type, signing):
     print(output)
 
 
+def find_iscc():
+    """Locate the Inno Setup compiler: env ISCC, per-user install, Program Files, then PATH."""
+    candidates = [os.environ.get('ISCC')]
+    for var, base in (('LOCALAPPDATA', 'Programs'), ('ProgramFiles(x86)', None), ('ProgramFiles', None)):
+        root = os.environ.get(var)
+        if root:
+            candidates.append(os.path.join(root, *([base] if base else []), 'Inno Setup 6', 'ISCC.exe'))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    found = shutil.which('iscc')
+    if found:
+        return found
+    raise RuntimeError('Inno Setup 6 (ISCC.exe) was not found. Install it from https://jrsoftware.org/isdl.php '
+                       'or set the ISCC environment variable to the full path of ISCC.exe.')
+
+
+def build_installer(version):
+    """Compile installer/TiktokStreamKeyGenerator.iss around the Nuitka bundle; returns the Setup path."""
+    iscc = find_iscc()
+    output_dir = ROOT / 'artifacts'
+    output_dir.mkdir(exist_ok=True)
+    subprocess.run([iscc, f'/DAppVersion={version}', f'/DSourceDir={bundle_path()}', f'/DOutputDir={output_dir}',
+                    str(ROOT / 'installer' / (APP + '.iss'))], check=True)
+    setup = output_dir / f'{APP}-Setup-{version}.exe'
+    print(setup)
+    return setup
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True, type=validate_version)
     parser.add_argument('--build-type', choices=('Release', 'Debug'), default='Release')
     parser.add_argument('--package-only', action='store_true')
     parser.add_argument('--signing', choices=('unsigned', 'test-signing', 'release-signing'), default='unsigned')
+    parser.add_argument('--installer', action='store_true', help='also build the Inno Setup installer (Windows)')
+    parser.add_argument('--installer-only', action='store_true', help='build only the installer from an existing bundle')
     args = parser.parse_args()
     os.chdir(ROOT)
+    if (args.installer or args.installer_only) and sys.platform != 'win32':
+        raise SystemExit('The installer can only be built on Windows.')
+    if args.installer and not args.package_only:
+        find_iscc()  # fail before the long Nuitka build when Inno Setup is missing
+    if args.installer_only:
+        if not executable_path().is_file():
+            raise SystemExit(f'{executable_path()} is missing; run the full build first.')
+        build_installer(args.version)
+        return
     if args.package_only:
         package(args.version, args.build_type, args.signing)
         return
@@ -174,6 +214,8 @@ def main():
     finally:
         if report.is_file():
             print(report.read_text(encoding='utf-8', errors='replace'), flush=True)
+    if args.installer:
+        build_installer(args.version)
 
 
 if __name__ == '__main__':

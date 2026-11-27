@@ -577,7 +577,7 @@ Test:
 
 ---
 
-## [ ] T12 — Bộ cài Inno Setup + `build.bat` + README
+## [x] T12 — Bộ cài Inno Setup + `build.bat` + README
 
 Depends: T10, T11
 
@@ -616,3 +616,5 @@ Depends: T10, T11
   - App mở được; Telegram test gửi được từ bản cài.
   - Cài lại khi app đang chạy → Setup yêu cầu đóng app.
   - Gỡ cài đặt → dữ liệu còn nguyên.
+
+**Kết quả:** `test_release_build` (16 test, +4: thứ tự tìm `find_iscc`, tham số ISCC của `build_installer`, nội dung `.iss`, nhánh `--installer`/`--installer-only` của `main`) và full suite offline đều pass. `.iss` đã biên dịch thật bằng ISCC với thư mục giả (ra `TiktokStreamKeyGenerator-Setup-9.9.9.exe`). `run.bat` đã có sẵn từ trước nên không sửa. Reviewer (Sonnet) đã sửa: `build.bat` đặt `--version "%VERSION%"` trong ngoặc kép (tránh chạy lệnh chèn qua tham số); `main()` gọi `find_iscc()` ngay đầu khi có `--installer` để thiếu Inno Setup thì báo lỗi trước khi Nuitka chạy nhiều phút; README nói rõ đóng panel không dừng live nên Setup vẫn chờ tới khi mọi agent thoát, và cần Inno Setup 6.3+ (do `x64compatible`). Chưa kiểm tay (cần Sir, chạy lâu): `build.bat` thật, cài không cần admin, bản cài gửi được Telegram test, cài lại khi app đang chạy thì Setup đòi đóng app, gỡ cài đặt giữ dữ liệu.

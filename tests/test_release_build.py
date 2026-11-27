@@ -94,6 +94,72 @@ class ReleaseTests(unittest.TestCase):
                 (Path(temp) / '_telegram_secret.py').write_text('TELEGRAM_BOT_TOKEN = ""')
                 self.assertIn('--include-module=_telegram_secret', build.nuitka_command('1.2.3', 'Release', 'Windows'))
 
+    def test_find_iscc_checks_env_then_known_folders_then_path(self):
+        env = {'ISCC': 'C:/env/ISCC.exe', 'LOCALAPPDATA': 'C:/local', 'ProgramFiles(x86)': 'C:/x86', 'ProgramFiles': 'C:/pf'}
+        local = os.path.join('C:/local', 'Programs', 'Inno Setup 6', 'ISCC.exe')
+        x86 = os.path.join('C:/x86', 'Inno Setup 6', 'ISCC.exe')
+        pf = os.path.join('C:/pf', 'Inno Setup 6', 'ISCC.exe')
+        with patch.dict(os.environ, env, clear=True):
+            with patch('os.path.isfile', return_value=True):
+                self.assertEqual(build.find_iscc(), 'C:/env/ISCC.exe')
+            with patch('os.path.isfile', side_effect=lambda p: p in (local, x86, pf)):
+                self.assertEqual(build.find_iscc(), local)
+            with patch('os.path.isfile', side_effect=lambda p: p in (x86, pf)):
+                self.assertEqual(build.find_iscc(), x86)
+            with patch('os.path.isfile', side_effect=lambda p: p == pf):
+                self.assertEqual(build.find_iscc(), pf)
+            with patch('os.path.isfile', return_value=False), patch.object(build.shutil, 'which', return_value='iscc.exe'):
+                self.assertEqual(build.find_iscc(), 'iscc.exe')
+            with patch('os.path.isfile', return_value=False), patch.object(build.shutil, 'which', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, 'Inno Setup'):
+                    build.find_iscc()
+
+    def test_build_installer_passes_version_bundle_and_output_to_iscc(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(build, 'ROOT', Path(temp)), patch.object(build, 'find_iscc', return_value='ISCC.exe'), \
+                    patch.object(build.subprocess, 'run') as run, patch('builtins.print'):
+                setup = build.build_installer('1.2.3')
+            command = run.call_args.args[0]
+            self.assertEqual(command[0], 'ISCC.exe')
+            self.assertIn('/DAppVersion=1.2.3', command)
+            self.assertIn(f'/DSourceDir={Path(temp) / "build" / "TiktokStreamKeyGenerator.dist"}', command)
+            self.assertIn(f'/DOutputDir={Path(temp) / "artifacts"}', command)
+            self.assertEqual(command[-1], str(Path(temp) / 'installer' / 'TiktokStreamKeyGenerator.iss'))
+            self.assertEqual(setup.name, 'TiktokStreamKeyGenerator-Setup-1.2.3.exe')
+
+    def run_main(self, *argv, platform='win32', **patches):
+        with patch.object(build.sys, 'argv', ['build_release.py', '--version', '1.2.3', *argv]), \
+                patch.object(build.sys, 'platform', platform), patch.object(build.os, 'chdir'), \
+                patch.object(build.subprocess, 'run') as run, patch.object(build, 'build_installer') as installer, \
+                patch.object(build, 'find_iscc', **patches) as iscc:
+            build.main()
+        return run, installer, iscc
+
+    def test_installer_flags_fail_fast_and_installer_only_skips_the_compile(self):
+        with self.assertRaises(SystemExit):
+            self.run_main('--installer', platform='linux')
+        with self.assertRaisesRegex(RuntimeError, 'Inno Setup'):  # missing ISCC must stop before Nuitka
+            self.run_main('--installer', side_effect=RuntimeError('Inno Setup 6 was not found'))
+        with patch.object(build, 'executable_path', return_value=Path('missing.exe')):
+            with self.assertRaises(SystemExit):
+                self.run_main('--installer-only')
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / 'app.exe'
+            exe.write_text('x')
+            with patch.object(build, 'executable_path', return_value=exe):
+                run, installer, _ = self.run_main('--installer-only')
+            run.assert_not_called()
+            installer.assert_called_once_with('1.2.3')
+
+    def test_installer_script_waits_for_the_running_app_and_never_force_closes_it(self):
+        text = (build.ROOT / 'installer' / 'TiktokStreamKeyGenerator.iss').read_text(encoding='utf-8')
+        self.assertIn('AppMutex=TikTokStreamKeyGenerator.Running', text)
+        self.assertIn('CloseApplications=no', text)
+        self.assertIn('PrivilegesRequired=lowest', text)
+        self.assertNotIn('[UninstallDelete]', text)
+        from Libs import agent_protocol
+        self.assertEqual(agent_protocol.MUTEX_NAME, 'TikTokStreamKeyGenerator.Running')
+
     def test_ffmpeg_extracts_only_the_binary_and_licenses(self):
         import io
         with tempfile.TemporaryDirectory() as temp:

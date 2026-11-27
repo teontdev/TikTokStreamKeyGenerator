@@ -121,6 +121,30 @@ python -m pip install -r requirements.txt
 
 Double-click `run.bat` (or run it from a terminal). The first run creates `.venv` with Python 3.11 and installs the requirements, then starts the app. Use `run.bat --update` to reinstall the requirements.
 
+### Windows: build the installer
+
+Requires Python 3.11+ and [Inno Setup](https://jrsoftware.org/isdl.php) 6.3 or newer. Double-click `build.bat` (or run `build.bat 1.2.0` to pick the version; it defaults to `_version.py`). It creates `.venv-build`, installs `requirements-build.txt`, compiles the app with Nuitka, runs the packaged smoke test and then Inno Setup. `build.bat --update` reinstalls the build requirements. The first build is slow because Nuitka downloads its compiler.
+
+The installer is `artifacts\TiktokStreamKeyGenerator-Setup-<version>.exe`. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\TikTokStreamKeyGenerator`. Uninstalling keeps your data folder. Local builds are not code-signed, so Windows SmartScreen will warn on first run. To update, end every live first (closing the panel does not stop them, and Setup waits until the app and all background agents have exited), then close the app when Setup asks.
+
+## Accounts & background streams
+
+Use **Manage accounts** to add accounts (from a cookies file, from LIVE Studio, or empty), rename them or remove them (removed folders move to `accounts/_removed`). Each account that goes live runs in its own background agent process, so **closing the panel does not stop a live**: reopen the app and the panel shows the live accounts again, where you can Pause or End them. Each account gets its own OBS port and its own logs (`agent_<id>.log`, `ffmpeg_proxy_<id>.log`). RapidAPI usage grows with the number of accounts that are live at the same time (heartbeat plus violation checks per agent).
+
+## Data folder (e.g. OneDrive)
+
+**Settings → Data** moves `config.json`, `accounts.json` and the `accounts/` folder to any folder, for example one on OneDrive. Stop all live streams first; the data is copied (never overwritten) and the panel restarts. Logs and lock files always stay next to the app. OneDrive does not lock files between computers: never run the same account on two machines at the same time.
+
+## Telegram alerts
+
+The app can message you about a new TikTok violation, a restricted account, or a live that TikTok ended. The bot token is compiled into the build from a git-ignored `_telegram_secret.py` in the project root:
+
+```python
+TELEGRAM_BOT_TOKEN = "<your bot token>"
+```
+
+Create the bot with @BotFather and build with that file present (a build without it has no alerts). Send `/start` to your bot, then open **Settings → Notifications** and use **Detect chat ID** and **Send test message**. Never commit the token.
+
 ## Usage
 
 Run the GUI:
