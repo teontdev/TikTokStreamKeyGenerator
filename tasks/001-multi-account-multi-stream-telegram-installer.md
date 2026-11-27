@@ -261,7 +261,7 @@ Test (server và client cùng tiến trình, tên pipe ngẫu nhiên, chờ bằ
 
 ---
 
-## [ ] T6 — Thanh danh sách account + Manage accounts + panel chạy một bản
+## [x] T6 — Thanh danh sách account + Manage accounts + panel chạy một bản
 
 Depends: T4, T5
 
@@ -308,6 +308,8 @@ Test (store trong thư mục tạm; patch `QFileDialog`, `MessageBox`, `read_stu
 - Handler `activate` gọi `switch_account` với đúng id.
 
 **Kiểm tay:** mở app hai lần → chỉ có một panel, panel được đưa lên trước.
+
+**Kết quả:** Verification + `test_client_modes/device_setup/live_settings/gui_responsiveness/studio_cookies/campaigns/account_loading` đều pass (`test_account_manager_ui` 14 test). Studio import dùng lại `StudioImportDialog` nguyên trạng nên không phải sửa file nào khác. Chưa kiểm tay mở app hai lần (cần chạy GUI thật).
 
 ---
 

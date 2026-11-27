@@ -54,6 +54,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QProgressBar,
     QPlainTextEdit,
@@ -74,7 +76,9 @@ if sys.platform == "win32":
 truststore.inject_into_ssl()
 
 from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
-from Libs.accounts import AccountStore, AccountStoreError, load_cookie_entries, normalize_cookie_payload
+from Libs.accounts import (AccountLock, AccountStore, AccountStoreError, default_lock_dir, load_cookie_entries,
+                           normalize_cookie_payload)
+from Libs.agent_protocol import JsonLineServer, hold_running_mutex, panel_server_name, send_once
 from Libs.fluent_ui import (
     CheckBox as QCheckBox, ComboBox as QComboBox, EditableComboBox, LineEdit as QLineEdit,
     PlainTextEdit as QPlainTextEdit,
@@ -3380,7 +3384,15 @@ class StreamKeyGeneratorWindow(AccentWindow):
         navigation_row.addWidget(self.account_summary)
         outer_layout.addLayout(navigation_row)
         self.workspace_stack = QStackedWidget(self)
-        outer_layout.addWidget(self.workspace_stack, 1)
+        self.account_list = QListWidget()
+        self.account_list.setFixedWidth(190)
+        self.account_list.setToolTip("Accounts. Click one to work with it.")
+        self.account_list.currentRowChanged.connect(self.on_account_row_changed)
+        body_layout = QHBoxLayout()
+        body_layout.setSpacing(12)
+        body_layout.addWidget(self.account_list)
+        body_layout.addWidget(self.workspace_stack, 1)
+        outer_layout.addLayout(body_layout, 1)
         self.live_page = QWidget()
         root_layout = QHBoxLayout(self.live_page)
         root_layout.setSpacing(12)
@@ -4260,6 +4272,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return action
 
         self.account_menu = RoundMenu('Account', self)
+        manage_accounts = Action('Manage accounts…', self)
+        manage_accounts.triggered.connect(self.open_account_manager)
+        self.account_menu.addAction(manage_accounts)
+        self.account_menu.addSeparator()
         self.account_menu.addAction(control_action('Log in with QR code', self.login_button))
         self.account_menu.addAction(control_action('Import cookies…', self.browse_cookies_button))
         if self.studio_import_button is not None:
@@ -5521,6 +5537,87 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.check_cookies()
         self.sync_chat()
 
+    def account_row_text(self, account):
+        state = "LIVE" if account["id"] == self.account_id and self.is_live else "Offline"
+        return f"{account.get('label', '')}\n{state}"
+
+    def refresh_account_list(self):
+        """Show every account with its state; rebuilds only when the set of accounts changed."""
+        if not hasattr(self, "account_list"):
+            return
+        try:
+            accounts = self.account_store.load()
+        except AccountStoreError:
+            return
+        ids = [a["id"] for a in accounts]
+        current_ids = [self.account_list.item(i).data(Qt.UserRole) for i in range(self.account_list.count())]
+        self.account_list.blockSignals(True)
+        if ids != current_ids:
+            self.account_list.clear()
+            for account in accounts:
+                item = QListWidgetItem()
+                item.setData(Qt.UserRole, account["id"])
+                self.account_list.addItem(item)
+        for row, account in enumerate(accounts):
+            item = self.account_list.item(row)
+            text = self.account_row_text(account)
+            if item.text() != text:
+                item.setText(text)
+        if self.account_id in ids:
+            self.account_list.setCurrentRow(ids.index(self.account_id))
+        self.account_list.blockSignals(False)
+
+    def on_account_row_changed(self, row):
+        item = self.account_list.item(row) if row >= 0 else None
+        if item is None or item.data(Qt.UserRole) == self.account_id:
+            return
+        if not self.switch_account(item.data(Qt.UserRole)):
+            self.refresh_account_list()  # refused: put the selection back
+
+    def open_account_manager(self):
+        from Libs.account_manager_ui import AccountManagerDialog
+        dialog = AccountManagerDialog(self.account_store, self.account_id, default_lock_dir(), self.switch_account, self)
+        dialog.exec()
+        dialog.deleteLater()
+        self.reload_current_account(dialog.cookies_updated)
+        self.refresh_account_list()
+
+    def reload_current_account(self, cookies_updated=()):
+        """Manage accounts may have renamed the selected account or replaced its cookies: re-read them."""
+        try:
+            fresh = self.account_store.get(self.account_id)
+        except AccountStoreError:
+            return
+        if fresh is None or (fresh == self.account and self.account_id not in cookies_updated):
+            return
+        self.account = fresh
+        self._update_window_title()
+        if self.is_live or self._foreground_task:
+            return  # new cookies are picked up the next time this account is selected
+        cookies_path = self.account_store.cookies_path(fresh)
+        if cookies_path != self.cookie_file_path or self.account_id in cookies_updated:
+            self._reset_account_state()
+            self.cookie_file_path = cookies_path
+            self.cookies_path_edit.setText(cookies_path)
+            self.check_cookies()
+            self.sync_chat()
+            self.refresh_account_info(show_errors=False)
+
+    def handle_panel_request(self, cmd, args, reply):
+        """Requests from a second launch of the app (named pipe)."""
+        if cmd != "activate":
+            reply(error="Unknown command")
+            return
+        account_id = args.get("account_id")
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if isinstance(account_id, str) and account_id and account_id != self.account_id:
+            self.switch_account(account_id)
+        reply({})
+
     def switch_account(self, account_id):
         """Bind the panel to another account. Returns False when refused."""
         if account_id == self.account_id:
@@ -5552,6 +5649,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.sync_chat()
         self.ensure_device_identifiers()
         self.refresh_account_info(show_errors=False)
+        self.refresh_account_list()
         return True
 
     def get_cookie_file_status(self):
@@ -6066,6 +6164,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.realtime_stats_in_flight or self.audience_safety_in_flight))
 
     def update_stream_controls(self, has_cookies=None):
+        self.refresh_account_list()
         busy = self.device_settings_busy()
         self.device_type_combo.setEnabled(not self.device_settings_busy(include_account_refresh=False))
         self.device_settings_button.setEnabled(not busy)
@@ -6535,6 +6634,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
                 print(f"Could not update the account registry: {exc}")
                 return
             self._update_window_title()
+            self.refresh_account_list()
         duplicate = user_id and any(
             other["id"] != self.account_id and other.get("user_id") == user_id
             for other in self.account_store.load())
@@ -7682,14 +7782,29 @@ def main():
     app = QApplication(sys.argv)
     app.setWindowIcon(_application_icon())
     account_id = sys.argv[sys.argv.index("--account") + 1] if "--account" in sys.argv[1:-1] else None
+    # One panel only: a second launch asks the running panel to come to the front.
+    if send_once(panel_server_name(), "activate", {"account_id": account_id}, 1500)[0] is not None:
+        return
+    panel_lock = AccountLock(default_lock_dir(), "panel")
+    if not panel_lock.acquire():
+        QMessageBox.critical(None, "TikTok Stream Key Generator", "The app is already running.")
+        sys.exit(1)
+    hold_running_mutex()
     try:
         window = StreamKeyGeneratorWindow(account_id)
     except (AccountStoreError, OSError) as exc:
+        panel_lock.release()
         QMessageBox.critical(None, "Accounts file unreadable", f"{exc}\n\nFix or remove accounts.json and restart.")
         sys.exit(1)
+    server = JsonLineServer(panel_server_name(), window.handle_panel_request, window)
+    if not server.start():
+        print('Panel pipe could not be opened; a second launch will not reach this window.', file=sys.stderr)
     window.resize(1040, 640)
     window.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    server.close()
+    panel_lock.release()
+    sys.exit(code)
 
 
 if __name__ == "__main__":
