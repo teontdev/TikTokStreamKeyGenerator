@@ -4,11 +4,12 @@ Wire fields were checked against LIVE Studio's bundled IM definitions and the
 local Charles captures. No comment publishing or moderation endpoints are used.
 """
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import gzip
 import io
 import threading
 import time
+from typing import Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit, quote
 
 import requests
@@ -150,6 +151,20 @@ class GiftMessage:
         return f'sent {label}{count}'
 
 
+@dataclass(frozen=True)
+class RoomStatsUpdate:
+    """Latest room numbers pushed on the IM socket (spec 004 D2); None = not in this push."""
+    room_id: str
+    viewer_count: Optional[int] = None  # WebcastRoomUserSeqMessage field 3
+    total_likes: Optional[int] = None   # WebcastLikeMessage field 3
+
+
+ROOM_STATS_METHODS = {
+    'RoomUserSeqMessage': 'viewer_count', 'WebcastRoomUserSeqMessage': 'viewer_count',
+    'LikeMessage': 'total_likes', 'WebcastLikeMessage': 'total_likes',
+}
+
+
 @dataclass
 class ChatBatch:
     messages: list
@@ -170,6 +185,13 @@ def decode_response(data):
         try:
             envelope = fields(raw)
             method = _text(envelope, 1)
+            if method in ROOM_STATS_METHODS:
+                payload = fields(_value(envelope, 2))
+                value = payload.get(3, [None])[-1]
+                if isinstance(value, int):
+                    room = str(_integer(fields(_value(payload, 1)), 3) or '')
+                    messages.append(RoomStatsUpdate(room, **{ROOM_STATS_METHODS[method]: value}))
+                continue
             if method not in ('ChatMessage', 'WebcastChatMessage', 'GiftMessage', 'WebcastGiftMessage'):
                 continue
             payload = fields(_value(envelope, 2))
@@ -274,8 +296,9 @@ class LiveChatClient:
     cookies and PC profile. It never changes the room's streaming client mode.
     """
     def __init__(self, room_id, stream_factory, signature_builder, on_messages, on_status, *,
-                 connector=connect, clock=time.monotonic, retry_delays=(1, 2, 4, 8, 15, 30)):
+                 connector=connect, clock=time.monotonic, retry_delays=(1, 2, 4, 8, 15, 30), on_stats=None):
         self.room_id = str(room_id)
+        self.on_stats = on_stats
         self.stream_factory = stream_factory
         self.signature_builder = signature_builder
         self.on_messages = on_messages
@@ -316,8 +339,15 @@ class LiveChatClient:
         self.cursor = batch.cursor or self.cursor
         self.internal_ext = batch.internal_ext or self.internal_ext
         fresh = []
+        stats = None
         for message in batch.messages:
             if message.room_id and message.room_id != self.room_id:
+                continue
+            if isinstance(message, RoomStatsUpdate):
+                # Latest values, not events: merge the batch, no message-id dedupe.
+                stats = replace(stats or RoomStatsUpdate(self.room_id), **{
+                    key: value for key in ('viewer_count', 'total_likes')
+                    if (value := getattr(message, key)) is not None})
                 continue
             if isinstance(message, GiftMessage):
                 if not message.completed:
@@ -337,6 +367,8 @@ class LiveChatClient:
             fresh.append(message)
         if fresh:
             self.on_messages(fresh)
+        if stats is not None and self.on_stats is not None:
+            self.on_stats(stats)
 
     def _bootstrap(self, stream, params):
         # Preserve cursor on reconnect to recover comments missed during a drop.

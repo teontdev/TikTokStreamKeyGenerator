@@ -46,6 +46,11 @@ def gift(message_id=201, *, count=10, kind=1, ended=True, group=7001, group_coun
     return text(1, 'WebcastGiftMessage') + binary(2, payload) + integer(3, message_id)
 
 
+def room_stats(method, value, room=123):
+    payload = binary(1, integer(3, room)) + (integer(3, value) if value is not None else b'')
+    return text(1, method) + binary(2, payload)
+
+
 def response(messages=(), *, cursor='next', ext='extension', bootstrap=False, need_ack=True):
     data = b''.join(binary(1, item) for item in messages) + text(2, cursor) + text(5, ext)
     data += integer(8, 10000) + integer(9, int(need_ack))
@@ -103,7 +108,18 @@ class ProtocolTests(unittest.TestCase):
         other = text(1, 'WebcastLikeMessage') + binary(2, b'\xff')
         malformed = text(1, 'WebcastChatMessage') + binary(2, b'\xff')
         batch = chat.decode_response(response([other, malformed, comment()]))
-        self.assertEqual(len(batch.messages), 1)
+        self.assertEqual([type(m) for m in batch.messages], [chat.ChatMessage])
+
+    def test_room_stats_messages_decode_viewers_and_total_likes(self):  # spec 004 D2
+        batch = chat.decode_response(response([
+            room_stats('WebcastRoomUserSeqMessage', 120), room_stats('RoomUserSeqMessage', 121),
+            room_stats('WebcastLikeMessage', 5000), room_stats('LikeMessage', 5001),
+            room_stats('WebcastLikeMessage', None)]))
+        self.assertEqual(batch.messages, [
+            chat.RoomStatsUpdate('123', viewer_count=120), chat.RoomStatsUpdate('123', viewer_count=121),
+            chat.RoomStatsUpdate('123', total_likes=5000), chat.RoomStatsUpdate('123', total_likes=5001)])
+        wrong_type = text(1, 'WebcastRoomUserSeqMessage') + binary(2, binary(1, integer(3, 123)) + text(3, '9'))
+        self.assertEqual(chat.decode_response(response([wrong_type])).messages, [])
 
     def test_control_frames_and_no_ack_requested(self):
         self.assertEqual(chat.decode_push(chat.heartbeat_frame()).messages, [])
@@ -182,6 +198,25 @@ class WorkerTests(unittest.TestCase):
         client._deliver(chat.decode_response(response([
             comment(), gift(201, room=999), malformed, gift(202), comment(102)])))
         self.assertEqual([m.message_id for m in self.delivered(client)], ['101', '202', '102'])
+
+    def test_room_stats_merge_once_per_batch_and_keep_chat(self):  # spec 004 mục 4.1
+        on_stats = Mock()
+        client = self.client(on_stats=on_stats)
+        client._deliver(chat.decode_response(response([
+            comment(), room_stats('WebcastLikeMessage', 10), room_stats('WebcastLikeMessage', 20),
+            room_stats('WebcastRoomUserSeqMessage', 7), room_stats('WebcastRoomUserSeqMessage', 99, room=999)])))
+        on_stats.assert_called_once_with(chat.RoomStatsUpdate('123', viewer_count=7, total_likes=20))
+        self.assertEqual([m.message_id for m in self.delivered(client)], ['101'])
+
+    def test_room_stats_from_other_rooms_or_without_callback_are_ignored(self):
+        on_stats = Mock()
+        client = self.client(on_stats=on_stats)
+        client._deliver(chat.decode_response(response([room_stats('WebcastRoomUserSeqMessage', 5, room=999)])))
+        on_stats.assert_not_called()
+        client.on_messages.assert_not_called()
+        plain = self.client()
+        plain._deliver(chat.decode_response(response([room_stats('WebcastLikeMessage', 3), comment()])))
+        self.assertEqual(len(self.delivered(plain)), 1)
 
     def test_gift_combo_memory_is_bounded(self):
         client = self.client()
