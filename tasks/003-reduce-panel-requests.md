@@ -63,7 +63,8 @@ Memory áp dụng: `BUG-002` (hoãn lời gọi trên cửa sổ bằng `single_
   - Verification: `run_tests.py test_gui_responsiveness test_account_binding test_accounts test_panel_agent`
   - Review: `reviewer` Sonnet. Đây là cache trạng thái hiển thị, không đụng tiền, auth hay secret.
 
-- [ ] **T3 — README cập nhật mục RapidAPI usage** (spec mục 4 và mục 9) · Depends: T1, T2
+- [x] **T3 — README cập nhật mục RapidAPI usage** (spec mục 4 và mục 9) · Depends: T1, T2
+  - Kết quả: tách dòng Stats (~480/giờ) / Audience (~240/giờ) theo tab, thêm dòng "Switching accounts" và đoạn cache. Số liệu đã đối chiếu với các hằng. Reviewer (Sonnet): APPROVE; áp 2 gợi ý câu chữ (account đang LIVE ~6 request khi đổi; một lần kiểm đầy đủ khi lần đầu mở tab Audience/Safety lúc LIVE).
   - Chỉ sửa: `README.md`
   - Tách dòng panel thành hai dòng: Stats (khoảng 480/giờ, chỉ khi mở tab Stats) và Audience (khoảng 240/giờ, chỉ khi mở tab Audience). Thêm câu "LIVE/Chat tab costs no panel requests while live".
   - Thêm dòng "Switching accounts":

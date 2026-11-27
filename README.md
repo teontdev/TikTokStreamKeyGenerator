@@ -99,10 +99,14 @@ Every signed TikTok request costs one RapidAPI request, so free plans with a mon
 | Anchor heartbeat (background stream) | every 5 s | ~720 / hour (default) |
 | Violation check (background stream) | every 60 s, details every 4th check | 2–4 per check, ~150 / hour |
 | Stream frame signing | batched, cached 5 min | ~15 / hour |
-| Realtime stats and audience (panel) | every 15 s, only while the window is focused | ~3 per 15 s, ~720 / hour while focused |
-| Violation check (panel, not LIVE) | every 5 min while focused, stopped when unfocused | ~3 per check |
+| Realtime stats (panel) | every 15 s, only while the **Stats** tab is open and the window is focused | 2 per 15 s, ~480 / hour |
+| Audience (panel) | every 15 s, only while the **Audience** tab is open and the window is focused | 1 per 15 s, ~240 / hour |
+| Violation check (panel, not LIVE) | every 5 min while focused, on any tab, stopped when unfocused | ~3 per check |
+| Switching accounts | each switch in the account list | ~9 when loaded fresh (~6 if that account is LIVE); 0–3 for an account viewed in the last 10 min |
 
-While LIVE the panel does not check violations itself; it shows what the background stream reports. Press **Refresh Audience / Safety** for an immediate full check.
+The LIVE/Chat tab costs no panel requests while LIVE. While LIVE the panel does not check violations itself, except one full check the first time you open the Audience or Safety tab; it shows what the background stream reports. Press **Refresh Audience / Safety** for an immediate full check.
+
+Switching back to an account you viewed in the last 10 minutes reuses its account info, and violation details checked in the last 5 minutes are shown again without a new check. **Refresh Account Info** always loads fresh.
 
 Example: one account streaming 2 hours a day for 30 days with the panel minimized uses about 53,000 requests a month, most of them heartbeats.
 
