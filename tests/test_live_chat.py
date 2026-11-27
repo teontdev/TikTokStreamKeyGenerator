@@ -373,7 +373,7 @@ class GuiTests(unittest.TestCase):
 
     def live(self, w, room='123'):
         w.current_room_id = room
-        with patch.object(w, 'sync_anchor_heartbeat_timer'), patch.object(w, 'sync_audience_safety_timer'), \
+        with patch.object(w, 'sync_audience_safety_timer'), \
                 patch.object(w, 'sync_realtime_stats_timer'):
             w.set_stream_state(is_live=True)
 

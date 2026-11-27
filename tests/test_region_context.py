@@ -124,15 +124,17 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(stream._effective_priority_region(), 'tn')
 
     def test_stream_retains_discovered_priority_after_cache_expiry(self):
-        from tests.gui_helpers import drive_workflow
+        from tests.gui_helpers import AgentStub, drive_workflow
         stream = self.stream()
         self.discover(stream)
         stream._studio_params()
         stream.streamShareUrl = ''
         window = modes.ModeTests.window(self)
+        agent = AgentStub(window)
         with patch.object(window, 'sync_realtime_stats_timer'), \
                 patch.object(window, 'sync_audience_safety_timer'), patch.object(window, 'sync_chat'):
-            drive_workflow(window.apply_stream_outputs(stream, start_proxy=False))
+            drive_workflow(window.hand_off_to_agent(stream, '', False, resumed=False))
+        self.assertEqual(agent.calls[-1][1]['priority_region'], 'tn')
         context = regions.cached_context(stream._region_context_key)
         with patch.object(regions.time, 'monotonic', return_value=context.expires_at + 1):
             self.assertEqual(stream._effective_priority_region(), '')

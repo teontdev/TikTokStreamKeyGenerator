@@ -150,6 +150,15 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(copied[0]['value'], 'NEW')
         self.assertEqual(dialog.cookies_updated, {accounts[0]['id']})
 
+    def test_studio_import_does_not_overwrite_cookies_of_an_account_streaming_in_the_background(self):
+        self.store.update(self.first['id'], user_id='42', username='alice')
+        dialog = self.dialog()
+        saved = self.cookie_file('studio.json', [{'name': 'sessionid', 'value': 'NEW'}])
+        with patch.object(dialog, 'is_running', return_value=True):
+            self.run_studio_import(dialog, self.studio_account('42', 'alice'), saved)
+        self.assertEqual(dialog.cookies_updated, set())
+        self.assertIn('streaming', dialog.status_label.text())
+
     def test_close_is_ignored_while_studio_read_is_running(self):
         dialog = self.dialog()
         dialog.busy = True

@@ -1,9 +1,13 @@
+import errno
 import json
 import os
+import sys
 import tempfile
+import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QCoreApplication
@@ -11,6 +15,8 @@ from PySide6.QtTest import QTest
 
 from Libs import stream_agent as sa
 from Libs.accounts import AccountLock, AccountStore
+from Libs.error_reporting import (HostedSignerError, SignerFailureKind, hosted_signer_failure,
+                                  read_proxy_error, write_proxy_error)
 
 SECRET_URL = 'rtmp://push.example/live/stream-1?expire=1&sign=SECRETSIGN'
 SECOND_URL = 'rtmp://push2.example/live/stream-2?expire=1&sign=OTHERSIGN'
@@ -186,6 +192,14 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([(o['name'], o['port']) for o in result['obs']], [('landscape', 19400), ('portrait', 19401)])
         self.assertEqual(self.preferred, [19400, 19401])
 
+    def test_dual_layout_pushes_landscape_to_the_multi_stream_url_and_portrait_to_the_stream_url(self):
+        targets = {}
+        self.agent._launch_one.side_effect = lambda spec, ffmpeg, role, port, target, *rest: (
+            targets.setdefault(role, target), sa._Proxy(role, FakeProcess(), None, '', '', '', port, 'live', 'k'))[1]
+        result, error = self.start(dual_layout=True, multi_stream_url=SECOND_URL)
+        self.assertIsNone(error)
+        self.assertEqual(targets, {'landscape': SECOND_URL, 'portrait': SECRET_URL})
+
     def test_second_start_while_live_is_refused(self):
         self.start()
         self.assertEqual(self.start(), (None, 'Already live'))
@@ -348,6 +362,76 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.state, 'lingering')
         self.assertIn('proxy_error', self.server.names())
         self.assertEqual(len(self.remote_ends), 1)
+
+    def test_proxy_command_points_at_the_account_profile(self):
+        self.start()
+        self.agent.deps.runtime_base_dir = lambda: os.getcwd()  # where Libs/ffmpeg_sei_proxy.py lives
+        spec = SimpleNamespace(ctx=self.agent._ctx, anchor_id='3003', room_id='1001')
+        command = self.agent._proxy_command(spec, 'ffmpeg', 'rtmp://in', 'rtmp://out', 'sei.log', '1920x1080')
+        self.assertEqual(command[command.index('--config-path') + 1], self.store.profile_path(self.account['id']))
+
+    def test_proxy_start_disk_error_keeps_neutral_context_and_the_cause(self):
+        disk_error = OSError(errno.ENOSPC, 'No space left on device')
+        with patch.object(self.agent, '_launch_one', side_effect=disk_error):
+            result, error = self.start()
+        self.assertIsNone(result)
+        self.assertIn('[Errno 28] No space left on device', error)
+        self.assertEqual(self.agent.state, 'stopped_error')
+        self.assertEqual(self.agent.snapshot()['obs'], [])
+
+    def test_proxy_health_reports_process_and_log_without_guessing_a_signer_failure(self):
+        self.agent.deps.safe_log_tail = lambda path: '[Errno 28] No space left on device'
+        self.start()
+        self.agent._proxies[0].process.code = 1
+        self.agent._check_proxy_health()
+        message = next(data['message'] for name, data in self.server.events if name == 'proxy_error')
+        self.assertIn('FFmpeg proxy stopped with code 1', message)
+        self.assertIn('Proxy log:', message)
+        self.assertIn('No space left on device', message)
+
+    def test_failure_recovers_the_typed_cause_and_never_classifies_log_text(self):
+        report = os.path.join(self.root, 'child-error.json')
+        write_proxy_error(report, HostedSignerError('anything', kind=SignerFailureKind.QUOTA, status_code=429))
+        self.agent.deps.read_proxy_error = read_proxy_error
+        proxy = sa._Proxy('primary', FakeProcess(1), None, '', '', report, 19400, 'live', 'obs')
+        self.assertEqual(hosted_signer_failure(self.agent._failure(proxy, 'Proxy exited')).kind, SignerFailureKind.QUOTA)
+        no_report = sa._Proxy('primary', FakeProcess(1), None, '', '', '', 19400, 'live', 'obs')
+        self.assertIsNone(hosted_signer_failure(self.agent._failure(no_report, 'RapidAPI signer HTTP 429')))
+
+    def test_actual_proxy_child_transfers_type_without_reading_words(self):
+        self.agent.deps.read_proxy_error = read_proxy_error
+        self.agent.deps.runtime_base_dir = lambda: os.getcwd()
+        self.agent.deps.safe_log_tail = lambda path: ''
+        for is_api in (True, False):
+            constructor = ("HostedSignerError('unrelated wording', kind=SignerFailureKind.QUOTA)" if is_api else
+                           "RuntimeError('RapidAPI signer HTTP 429: quota exhausted')")
+            script = ("import sys; from Libs.error_reporting import *; "
+                      f"write_proxy_error(sys.argv[-1], {constructor}); sys.exit(1)")
+            command = [sys.executable, '-c', script, '--output-url', 'fixture']
+            with patch.object(self.agent, '_proxy_command', return_value=command),                  patch.object(self.agent, '_wait_for_listener', side_effect=lambda proxy: proxy.process.wait(5) and False),                  self.assertRaises(RuntimeError) as raised:
+                sa.StreamAgent._launch_one(self.agent, None, 'ffmpeg', 'primary', 19500, 'rtmp://out', '1920x1080',
+                                           'live', 'obs', 'ffmpeg_proxy.log', 'sei.log')
+            cause = hosted_signer_failure(raised.exception)
+            self.assertEqual(cause.kind if cause else '', SignerFailureKind.QUOTA if is_api else '')
+            for thread in self.agent._cleanup_threads:  # reaping happens off the Qt thread
+                thread.join(timeout=10)
+                self.assertFalse(thread.is_alive())
+            self.assertFalse(list(Path(self.root).glob('*.error.json')))
+
+    def test_proxy_shutdown_is_detached_from_the_qt_thread_and_waits_off_thread(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        process, log = Mock(), Mock()
+        process.poll.return_value = None
+        process.wait.side_effect = lambda *args, **kwargs: release.wait(3)
+        thread = self.agent._reap([sa._Proxy('primary', process, log, '', '', '', 19400, 'live', 'obs')])
+        QTest.qWait(50)  # the caller is not blocked while the child is still exiting
+        self.assertTrue(thread.is_alive())
+        log.close.assert_not_called()
+        release.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        log.close.assert_called_once()
 
     def test_violation_monitor_broadcasts_new_violations_and_alternates_details(self):
         self.start()

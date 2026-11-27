@@ -1,5 +1,5 @@
 """Offline Android dual-room and GUI checks; no real account or media used."""
-from tests.gui_helpers import drive_workflow
+from tests.gui_helpers import AgentStub, drive_workflow
 import contextlib
 import hashlib
 from unittest.mock import Mock, patch
@@ -221,17 +221,19 @@ class MobileDualTests(unittest.TestCase):
         w.device_type_combo.setCurrentIndex(1)
         with self.stream() as (stream, _, _, _):
             stream._apply_room_info(room()['data'])
-            with patch.object(w, 'start_ffmpeg_proxy') as landscape, \
-                    patch.object(w, 'start_portrait_ffmpeg_proxy') as portrait:
-                drive_workflow(w.apply_stream_outputs(stream, dual_layout=True))
-            landscape.assert_called_once_with(stream.multiStreamUrl, defer_display=True)
-            portrait.assert_called_once_with(stream.streamUrl)
+            agent = AgentStub(w)
+            drive_workflow(w.hand_off_to_agent(stream, 'US', True, resumed=False))
+            args = agent.calls[-1][1]
+            # The agent maps landscape -> multi_stream_url and portrait -> stream_url (test_stream_agent).
+            self.assertEqual((args['stream_url'], args['multi_stream_url'], args['dual_layout']),
+                             (stream.streamUrl, stream.multiStreamUrl, True))
             self.assertTrue(w.dual_layout_active)
+            self.assertTrue(w.local_portrait_proxy_active)
             stream.multiStreamUrl = stream.streamUrl
-            with patch.object(w, 'start_ffmpeg_proxy') as landscape, \
-                    self.assertRaisesRegex(RuntimeError, 'two distinct push URLs'):
-                drive_workflow(w.apply_stream_outputs(stream, dual_layout=True))
-            landscape.assert_not_called()
+            calls = len(agent.calls)
+            with self.assertRaisesRegex(RuntimeError, 'two distinct push URLs'):
+                drive_workflow(w.hand_off_to_agent(stream, 'US', True, resumed=False))
+            self.assertEqual(len(agent.calls), calls)
 
 
 class DualPermissionTests(unittest.TestCase):

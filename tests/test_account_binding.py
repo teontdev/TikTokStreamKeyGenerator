@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import test_client_modes as base
+from tests.gui_helpers import AgentStub
 
 gui = base.gui
 
@@ -63,14 +64,19 @@ class AccountBindingTests(unittest.TestCase):
         self.assertTrue(self.switch(w, self.registry()[0]['id']))
         self.assertEqual((w.device_id, w.install_id), ('111', '222'))
 
-    def test_switch_is_refused_while_live_or_busy(self):
+    def test_switch_is_allowed_while_live_in_the_background_and_refused_while_busy(self):
         w = self.window()
         second = w.account_store.create()
         first_id = w.account_id
-        w.is_live = True
-        self.assertFalse(self.switch(w, second['id']))
-        self.assertEqual(w.account_id, first_id)
-        w.is_live = False
+        agent = AgentStub(w)
+        w.apply_agent_snapshot(agent.set_state('live'))
+        self.assertTrue(w.is_live)
+        self.assertTrue(self.switch(w, second['id']))  # the first account keeps streaming in its agent
+        self.assertEqual(w.account_id, second['id'])
+        self.assertFalse(w.is_live)
+        self.assertTrue(self.switch(w, first_id))
+        self.assertTrue(w.is_live)
+        self.assertEqual(w.current_room_id, '100')
         w._foreground_task = object()
         self.assertFalse(self.switch(w, second['id']))
         self.assertEqual(w.account_id, first_id)
@@ -92,11 +98,6 @@ class AccountBindingTests(unittest.TestCase):
         self.assertIn('@alice2', w.windowTitle())
         notice.assert_called_once()
         self.assertNotEqual(other['id'], w.account_id)
-
-    def test_proxy_command_points_at_the_account_profile(self):
-        w = self.window()
-        command = w.build_ffmpeg_proxy_command('ffmpeg', 'rtmp://in', 'rtmp://out')
-        self.assertEqual(command[command.index('--config-path') + 1], w.account_store.profile_path(w.account_id))
 
     def test_switch_resets_device_setup_and_registers_new_account(self):
         w = self.window()

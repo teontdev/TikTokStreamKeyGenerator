@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock, MagicMock, patch
 import unittest
 
@@ -14,6 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 from Libs.gui_tasks import BackgroundTask, Work, ForegroundTask
 from tests import test_client_modes as base
+from tests.gui_helpers import AgentStub
 
 gui = base.gui
 
@@ -72,59 +74,49 @@ class ResponsiveTests(unittest.TestCase):
         self.assertGreaterEqual(len(ticks), 3)
 
     def test_pause_resume_and_end_do_not_block_qt_or_allow_duplicate_actions(self):
-        for method, api, paused in (('pause_stream', 'pauseStream', False),
-                                   ('resume_stream', 'resumePausedStream', True),
-                                   ('end_stream', 'endStream', False)):
+        for method, command, paused in (('pause_stream', 'pause', False),
+                                        ('resume_stream', 'resume', True),
+                                        ('end_stream', 'end', False)):
             with self.subTest(method=method):
                 w = self.window()
-                w.is_live, w.is_paused = True, paused
-                w.current_room_id, w.current_stream_id = '100', '200'
-                started, release, threads, delayed = self.hold()
-                stream = MagicMock()
-                stream.__enter__.return_value = stream
-                getattr(stream, api).side_effect = delayed
-                with patch.object(w, 'stream_factory', return_value=lambda: stream), \
-                     patch.object(w, 'ensure_rapidapi_signer', return_value=True), \
+                agent = AgentStub(w)
+                w.apply_agent_snapshot(agent.set_state('paused' if paused else 'live'))
+                agent.hold = True
+                with patch.object(w, 'ensure_rapidapi_signer', return_value=True), \
                      patch.object(w, 'show_info'), patch.object(w, 'show_error') as error, \
                      patch.object(w, 'refresh_realtime_stats'), patch.object(w, 'refresh_audience_safety'):
                     task = getattr(w, method)()
                     self.assertIsNone(getattr(w, method)())
-                    self.check_responsive(w, started)
+                    self.check_responsive(w, SimpleNamespace(is_set=lambda: bool(agent.pending)))
                     self.assertTrue(task.dialog.isVisible())
                     self.assertFalse(w.end_live_button.isEnabled())
                     self.assertFalse(w.device_type_combo.isEnabled())
-                    release.set()
+                    agent.release()
                     wait_until(lambda: w._foreground_task is None)
                     error.assert_not_called()
-                    getattr(stream, api).assert_called_once()
-                    self.assertNotEqual(threads[0], threading.get_ident())
+                self.assertEqual(agent.commands(), [command])
                 self.assertEqual(w.is_live, method != 'end_stream')
                 self.assertEqual(w.is_paused, method == 'pause_stream')
 
-    def test_stream_failure_restores_controls_and_keeps_typed_cause(self):
-        from Libs.error_reporting import HostedSignerError
+    def test_agent_failure_restores_controls_and_shows_the_agent_message(self):
         w = self.window()
-        w.is_live = True
-        w.current_room_id, w.current_stream_id = '1', '2'
-        stream = MagicMock()
-        stream.__enter__.return_value = stream
-        failure = HostedSignerError('Any wording')
-        stream.pauseStream.side_effect = failure
-        with patch.object(w, 'stream_factory', return_value=lambda: stream), \
-             patch.object(w, 'show_error') as error:
+        agent = AgentStub(w, errors={'pause': 'TikTok rejected the pause request'})
+        w.apply_agent_snapshot(agent.set_state('live'))
+        with patch.object(w, 'show_error') as error:
             w.pause_stream()
             wait_until(lambda: w._foreground_task is None)
-            error.assert_called_once_with(failure)
+        error.assert_called_once()
+        self.assertEqual(str(error.call_args.args[0]), 'TikTok rejected the pause request')
         self.assertTrue(w.is_live)
         self.assertFalse(w.is_paused)
         self.assertTrue(w.pause_live_button.isEnabled())
         self.assertTrue(w.end_live_button.isEnabled())
 
-    def test_client_mode_unlocks_after_start_end_and_delayed_poll_completions(self):
+    def test_client_mode_unlocks_after_start_end_and_delayed_safety_completion(self):
         for fail in (False, True):
             with self.subTest(fail=fail):
                 w = self.window()
-                heartbeat_started, heartbeat_release, _, heartbeat_hold = self.hold()
+                agent = AgentStub(w)
                 safety_started, safety_release, _, safety_hold = self.hold()
                 stream = MagicMock()
                 stream.__enter__.return_value = stream
@@ -133,43 +125,31 @@ class ResponsiveTests(unittest.TestCase):
                 stream.createStream.return_value = True
                 stream.endStream.return_value = True
                 for name, value in {'roomId': '100', 'streamId': '200', 'ownerUserId': '300',
-                                    'streamUrl': '', 'baseStreamUrl': '', 'streamKey': '',
+                                    'streamUrl': 'rtmp://example.invalid/live/a', 'baseStreamUrl': '', 'streamKey': '',
                                     'multiStreamUrl': '', 'multiStreamKey': '', 'streamShareUrl': ''}.items():
                     setattr(stream, name, value)
-                def heartbeat(*args, **kwargs):
-                    heartbeat_hold()
-                    if fail:
-                        raise RuntimeError('Delayed heartbeat failure')
-                    return {'data': {}}
+
                 def safety(**kwargs):
                     safety_hold()
                     if fail:
                         raise RuntimeError('Delayed safety failure')
                     return {'status': 'OK'}
-                stream.anchorHeartbeat.side_effect = heartbeat
                 stream.getViolationStatus.side_effect = safety
-                original_outputs = w.apply_stream_outputs
                 with patch.object(w, 'stream_factory', return_value=lambda: stream), \
                      patch.object(w, 'ensure_rapidapi_signer', return_value=True), \
-                     patch.object(w, 'apply_stream_outputs', side_effect=lambda stream, **options:
-                                  original_outputs(stream, start_proxy=False, **options)), \
                      patch.object(w, 'show_info'), patch.object(w, 'show_error') as error:
                     w.generate_stream()
                     wait_until(lambda: w._foreground_task is None and w.is_live)
-                    wait_until(lambda: heartbeat_started.is_set() and safety_started.is_set())
+                    wait_until(safety_started.is_set)
+                    self.assertEqual(agent.commands(), ['ensure', 'start'])
                     w.end_stream()
                     wait_until(lambda: w._foreground_task is None)
                     self.assertFalse(w.is_live)
-                    self.assertFalse(w.device_type_combo.isEnabled())
-                    heartbeat_release.set()
-                    wait_until(lambda: not w.anchor_heartbeat_in_flight)
                     self.assertFalse(w.device_type_combo.isEnabled())
                     safety_release.set()
                     wait_until(lambda: not w.audience_safety_in_flight)
                     self.assertTrue(w.device_type_combo.isEnabled())
                     self.assertTrue(w.device_settings_button.isEnabled())
-                    self.assertEqual(w.anchor_ping_status, gui.ANCHOR_STATUS_DEFAULT)
-                    self.assertEqual(w.anchor_heartbeat_error_count, 0)
                     w.device_type_combo.setCurrentIndex(1)
                     self.assertEqual(w.device_type, 'mobile')
                     error.assert_not_called()
@@ -229,24 +209,6 @@ class ResponsiveTests(unittest.TestCase):
             self.assertEqual(w.game_combo.currentText(), 'Saved game')
         self.assertNotEqual(threads[0], threading.get_ident())
 
-    def test_proxy_shutdown_is_detached_from_gui_and_waits_off_thread(self):
-        w = self.window()
-        started, release, threads, delayed = self.hold()
-        process = Mock()
-        process.poll.return_value = None
-        process.wait.side_effect = delayed
-        w.ffmpeg_proxy_process = process
-        w.ffmpeg_proxy_log_file = Mock()
-        log = w.ffmpeg_proxy_log_file
-        cleanup = w.stop_ffmpeg_proxy()
-        self.check_responsive(w, started)
-        self.assertIsNone(w.ffmpeg_proxy_process)
-        self.assertTrue(cleanup.is_alive())
-        release.set()
-        wait_until(lambda: not cleanup.is_alive())
-        log.close.assert_called_once()
-        self.assertNotEqual(threads[0], threading.get_ident())
-
     def test_callbacks_after_owner_destruction_are_not_delivered(self):
         started, release, threads, delayed = self.hold()
         owner = QWidget()
@@ -259,34 +221,6 @@ class ResponsiveTests(unittest.TestCase):
         QTest.qWait(50)
         success.assert_not_called()
         failure.assert_not_called()
-
-    def test_proxy_listener_startup_keeps_loading_animation_responsive(self):
-        w = self.window()
-        started, release, threads, delayed = self.hold()
-        process = Mock()
-        process.poll.return_value = None
-        with patch.object(gui, '_runtime_logs_dir', return_value=self.temp.name), \
-             patch.object(gui, '_bundled_ffmpeg_path', return_value='fixture-ffmpeg'), \
-             patch.object(w, 'build_ffmpeg_proxy_command', return_value=['fixture', '--output-url', 'fixture']), \
-             patch.object(gui.subprocess, 'Popen', return_value=process), \
-             patch.object(w, 'wait_for_ffmpeg_proxy_listener', side_effect=delayed), \
-             patch.object(w, 'show_error') as error:
-            task = ForegroundTask(w, w.start_ffmpeg_proxy('rtmp://example.invalid/live/fixture'), 'Starting proxy')
-            w._foreground_task = task
-            task.advance()
-            self.check_responsive(w, started)
-            self.assertTrue(task.dialog.isVisible())
-            self.assertIn('signatures', task.dialog.label.text())
-            self.assertFalse(w.local_proxy_active)
-            release.set()
-            wait_until(lambda: w._foreground_task is None)
-            error.assert_not_called()
-            self.assertTrue(w.local_proxy_active)
-            self.assertNotEqual(threads[0], threading.get_ident())
-            process.poll.return_value = 0
-            cleanup = w.stop_ffmpeg_proxy()
-            if cleanup:
-                wait_until(lambda: not cleanup.is_alive())
 
     def test_browser_callback_wait_can_be_cancelled_and_restores_protocol(self):
         w = self.window()

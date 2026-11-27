@@ -419,7 +419,7 @@ Test (server giả bằng `JsonLineServer` với tên được patch qua `agent_
 
 ---
 
-## [ ] T9 — Nối panel với agent: bàn giao Go Live, Pause/Resume/End, bản sao trạng thái, xoá code proxy/heartbeat khỏi cửa sổ
+## [x] T9 — Nối panel với agent: bàn giao Go Live, Pause/Resume/End, bản sao trạng thái, xoá code proxy/heartbeat khỏi cửa sổ
 
 Depends: T6, T7, T8
 
@@ -474,6 +474,8 @@ Test mới (`test_panel_agent`, hub giả):
 2. Đóng panel → OBS vẫn đẩy được, TikTok vẫn live.
 3. Mở lại panel → trạng thái đúng; End được.
 4. Giết agent trong Task Manager → panel báo lỗi; Go Live lần sau hiện "Existing Live Room".
+
+**Kết quả:** toàn bộ `scripts/run_tests.py` (28 module) pass; `test_panel_agent` 16 test mới. Diễn giải: các thuộc tính hiển thị `local_proxy_server_url/stream_key/active/starting`, `local_portrait_proxy_*`, `dual_layout_active`, `real_share_url` được **giữ** làm bản sao của snapshot (panel chỉ hiển thị, không chạy proxy); mọi process/timer/heartbeat/ping và các method proxy bị xoá. `agent_hub.start()` gọi ở `main()` (không phải `__init__`) để test không dò lock thật. Khi một foreground task đang chạy, state event chỉ đánh dấu `_agent_sync_pending` và được áp lại ở `after_foreground_task`. `AgentStub` trong `tests/gui_helpers.py` là hub giả dùng chung. Khoá Import cookies/Login/Browse khi `is_live` hoặc `local_proxy_starting`; device type/settings đã khoá sẵn qua `device_settings_busy`; `AccountManagerDialog.remove` đã chặn account đang chạy. Giới hạn đã biết: lỗi chữ ký RapidAPI (typed `HostedSignerError`) không đi qua pipe nên panel chỉ nhận thông điệp văn bản từ agent (không mở hộp thoại API quota riêng cho lỗi proxy/Pause/Resume/End do agent báo). Test đã chuyển: `test_error_reporting` (proxy_disk_error → `test_stream_agent::test_proxy_start_disk_error...` + `test_panel_agent::...goes_offline`; proxy_health → `test_proxy_health_reports_process_and_log...`; proxy_report_recovers_typed_cause → `test_failure_recovers_the_typed_cause...`; actual_proxy_child → `test_actual_proxy_child_transfers_type...`), `test_account_binding::test_proxy_command_points_at_the_account_profile` → `test_stream_agent` cùng tên, `test_mobile_dual_layout` (ánh xạ landscape/portrait → `test_stream_agent::test_dual_layout_pushes_landscape...`, URL phải khác nhau → `hand_off_to_agent`), `test_region_context` (→ `hand_off_to_agent`), `test_gui_responsiveness` (proxy shutdown → `test_stream_agent::test_proxy_shutdown_is_detached...`; heartbeat/ping unlock → `test_client_mode_unlocks_after_start_end_and_delayed_safety_completion` + `test_heartbeat_keeps_running_while_end_waits...`; listener startup responsive: agent chạy proxy ngoài panel nên không còn ở panel). Reviewer Opus: đã sửa `_close_after_task` dính sau Cancel (panel tự đóng không hỏi), số vi phạm trên thanh account không cập nhật (panel giờ nghe event `safety` của agent), thông báo trùng khi Resume gặp live đã kết thúc, thông báo `agent_lost` thừa khi đang bàn giao room mới, và `Add from LIVE Studio` không còn ghi đè cookies của account đang chạy ngầm. Còn tồn: nếu `start` quá 90s phía hub nhưng agent vẫn chạy tiếp thì room đã bị End (D16) trong khi agent có thể lên `live` rồi tự về `lingering` sau ~15s. Chưa kiểm tay 4 bước (cần Sir).
 
 ---
 

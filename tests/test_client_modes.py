@@ -217,7 +217,7 @@ class ModeTests(unittest.TestCase):
         controls = w.mobile_broadcast_options
         controls.mode_combo.setCurrentIndex(1)
         for attribute in ('is_live', 'local_proxy_starting', 'account_info_in_flight',
-                          'realtime_stats_in_flight', 'audience_safety_in_flight', 'anchor_heartbeat_in_flight'):
+                          'realtime_stats_in_flight', 'audience_safety_in_flight'):
             with self.subTest(attribute=attribute):
                 before = Path(self.path).read_bytes()
                 setattr(w, attribute, True)

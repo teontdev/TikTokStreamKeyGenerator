@@ -125,8 +125,9 @@ class ForegroundTask(QObject):
         self.dialog.hide()
         self.dialog.deleteLater()
         self.owner.update_stream_controls()
-        self.owner.sync_anchor_heartbeat_timer()
-        self.owner.check_ffmpeg_proxy_health()
+        after = getattr(self.owner, 'after_foreground_task', None)
+        if after is not None:
+            after()
         if getattr(self.owner, '_close_after_task', False):
             single_shot(self.owner, 0, self.owner.close)
         self.deleteLater()
@@ -141,7 +142,6 @@ def foreground(label, *, cancellable=False):
                 return
             task = ForegroundTask(owner, function(owner, *args, **kwargs), label, cancellable)
             owner._foreground_task = task
-            owner.anchor_heartbeat_timer.stop()
             owner.update_stream_controls()
             single_shot(task, 0, task.advance)
             return task

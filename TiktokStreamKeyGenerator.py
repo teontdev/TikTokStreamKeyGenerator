@@ -78,6 +78,7 @@ truststore.inject_into_ssl()
 from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
 from Libs.accounts import (AccountLock, AccountStore, AccountStoreError, default_lock_dir, load_cookie_entries,
                            normalize_cookie_payload)
+from Libs.agent_client import AgentHub
 from Libs.agent_protocol import JsonLineServer, hold_running_mutex, panel_server_name, send_once
 from Libs.fluent_ui import (
     CheckBox as QCheckBox, ComboBox as QComboBox, EditableComboBox, LineEdit as QLineEdit,
@@ -3212,7 +3213,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
     realtime_stats_failed = Signal(object)
     audience_safety_loaded = Signal(object)
     audience_safety_failed = Signal(object)
-    stream_ended_remotely = Signal(str)
     new_violation_detected = Signal(str)
     device_registered = Signal(str, object)
     device_initialization_finished = Signal(object)
@@ -3232,7 +3232,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._game_tags_loading = True
         self._closing = False
         self._foreground_task = None
-        self._proxy_cleanup_threads = []
         self.device_id = ""
         self.install_id = ""
         self.device_type = 'pc'
@@ -3267,15 +3266,9 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.account_refresh_timer.setSingleShot(True)
         self.account_refresh_timer.timeout.connect(lambda: self.refresh_account_info(show_errors=False))
         self.suppress_donation_reminder = False
-        self.anchor_heartbeat_in_flight = False
-        self.anchor_heartbeat_error_count = 0
-        self.anchor_ping_status = ANCHOR_STATUS_DEFAULT
         # Focus tracking for polling throttling (True until first
         # changeEvent says otherwise, so startup behaves like focused).
         self.app_in_focus = True
-        self.anchor_heartbeat_timer = QTimer(self)
-        self.anchor_heartbeat_timer.setInterval(5000)
-        self.anchor_heartbeat_timer.timeout.connect(self.send_anchor_heartbeat)
         self.realtime_stats_in_flight = False
         self.realtime_stats_timer = QTimer(self)
         self.realtime_stats_timer.setInterval(5000)
@@ -3284,26 +3277,14 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.audience_safety_timer = QTimer(self)
         self.audience_safety_timer.setInterval(15000)
         self.audience_safety_timer.timeout.connect(self.refresh_audience_safety)
-        self.ffmpeg_proxy_watch_timer = QTimer(self)
-        self.ffmpeg_proxy_watch_timer.setInterval(3000)
-        self.ffmpeg_proxy_watch_timer.timeout.connect(self.check_ffmpeg_proxy_health)
         self.current_anchor_id = ""
-        self.ffmpeg_proxy_process = None
-        self.ffmpeg_proxy_log_file = None
-        self.ffmpeg_proxy_log_path = ""
-        self._proxy_error_reports = {}
-        self.local_proxy_port = LOCAL_PROXY_DEFAULT_PORT
+        # Local OBS endpoints shown in the output fields: a copy of what the agent reports (spec 3.7 #6).
         self.local_proxy_server_url = ""
         self.local_proxy_stream_key = LOCAL_PROXY_STREAM_KEY
         self.local_proxy_active = False
         self.local_proxy_starting = False
         # Dual layout: second signed listener for the portrait canvas.
         self.dual_layout_active = False
-        self.ffmpeg_proxy_portrait_process = None
-        self.ffmpeg_proxy_portrait_log_file = None
-        self.ffmpeg_proxy_portrait_log_path = ""
-        self.ffmpeg_proxy_portrait_sei_log_path = ""
-        self.local_portrait_proxy_port = LOCAL_PROXY_PORTRAIT_DEFAULT_PORT
         self.local_portrait_proxy_server_url = ""
         self.local_portrait_proxy_stream_key = LOCAL_PROXY_PORTRAIT_STREAM_KEY
         self.local_portrait_proxy_active = False
@@ -3318,6 +3299,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.last_active_violation_count = 0
         self.account_store = AccountStore(os.path.dirname(CONFIG_PATH))
         self.account_store.ensure_migrated(CONFIG_PATH, DEFAULT_COOKIES_PATH)
+        self.agent_hub = AgentHub(self.account_store, default_lock_dir(), parent=self)
+        self._agent_safety = {}  # account id -> last `safety` event (counts change without a state event)
+        self._lost_accounts = set()        # agent died mid-live: shown as Error until a new state arrives
+        self._agent_sync_pending = False   # a state event arrived while a foreground task ran
         self.account = self._pick_account(account_id)
         self.account_id = self.account["id"]
         self._duplicate_account_warned = False
@@ -3335,7 +3320,9 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.realtime_stats_failed.connect(self.handle_realtime_stats_error)
         self.audience_safety_loaded.connect(self.apply_audience_safety)
         self.audience_safety_failed.connect(self.handle_audience_safety_error)
-        self.stream_ended_remotely.connect(self.handle_stream_ended_remotely)
+        self.agent_hub.agent_state_changed.connect(self.on_agent_state_changed)
+        self.agent_hub.agent_event.connect(self.on_agent_event)
+        self.agent_hub.agent_lost.connect(self.on_agent_lost)
         self.new_violation_detected.connect(self.handle_new_violation_detected)
         self.device_registered.connect(self.on_device_registered)
         self.device_initialization_finished.connect(self.on_device_initialization_finished)
@@ -5336,7 +5323,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         return (getattr(self, '_foreground_task', None) is not None or self.is_live or self.local_proxy_starting or self.device_initialization_in_flight or
                 (include_account_refresh and self.account_info_in_flight) or
                 any(getattr(self, key, False) for key in (
-                    'realtime_stats_in_flight', 'audience_safety_in_flight', 'anchor_heartbeat_in_flight')))
+                    'realtime_stats_in_flight', 'audience_safety_in_flight')))
 
     def on_mobile_broadcast_changed(self):
         if self.device_type != 'mobile' or self.device_settings_busy():
@@ -5537,8 +5524,20 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.check_cookies()
         self.sync_chat()
 
+    AGENT_STATE_LABELS = {"starting": "Starting", "live": "LIVE", "paused": "Paused",
+                          "lingering": "Ending soon (monitoring)", "stopped_error": "Error"}
+
     def account_row_text(self, account):
-        state = "LIVE" if account["id"] == self.account_id and self.is_live else "Offline"
+        snapshot = self.agent_hub.snapshot(account["id"]) or {}
+        state = self.AGENT_STATE_LABELS.get(snapshot.get("state"), "Offline")
+        if account["id"] in self._lost_accounts:
+            state = "Error"
+        elif not snapshot and account["id"] == self.account_id and self.is_live:
+            state = "Paused" if self.is_paused else "LIVE"
+        safety = self._agent_safety.get(account["id"]) or snapshot.get("safety") or {}
+        violations = int(safety.get("active_violation_count") or 0)
+        if violations > 0:
+            state += f" · {violations} violation{'s' if violations != 1 else ''}"
         return f"{account.get('label', '')}\n{state}"
 
     def refresh_account_list(self):
@@ -5622,7 +5621,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         """Bind the panel to another account. Returns False when refused."""
         if account_id == self.account_id:
             return True
-        if self._foreground_task or self.is_live:
+        if self._foreground_task:
             return False
         account = self.account_store.get(account_id)
         if account is None:
@@ -5645,6 +5644,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.cookie_file_path = self.account_store.cookies_path(account)
         self.load_config()
         self._update_window_title()
+        self.apply_agent_snapshot(self.agent_hub.snapshot(self.account_id))
         self.check_cookies()
         self.sync_chat()
         self.ensure_device_identifiers()
@@ -5841,323 +5841,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.portrait_url_output.setCursorPosition(0)
             self.portrait_key_output.setCursorPosition(0)
 
-    def ffmpeg_proxy_is_running(self):
-        return self.ffmpeg_proxy_process is not None and self.ffmpeg_proxy_process.poll() is None
-
-    def wait_for_ffmpeg_proxy_listener(self, timeout_seconds=25, process=None, sei_log_path=None):
-        marker = "waiting for OBS/local RTMP connection"
-        if process is None:
-            process = self.ffmpeg_proxy_process
-        if sei_log_path is None:
-            sei_log_path = getattr(self, "ffmpeg_proxy_sei_log_path", "")
-        deadline = time.monotonic() + max(1, timeout_seconds)
-        while time.monotonic() < deadline:
-            if process is None:
-                return False
-            return_code = process.poll()
-            if return_code is not None:
-                return False
-            if sei_log_path and os.path.exists(sei_log_path):
-                try:
-                    with open(sei_log_path, "r", encoding="utf-8", errors="replace") as file:
-                        if marker in file.read(256 * 1024):
-                            return True
-                except Exception:
-                    pass
-            time.sleep(0.1)
-        return False
-
-    def build_ffmpeg_proxy_command(
-        self,
-        ffmpeg_path,
-        local_input_url,
-        tiktok_output_url,
-        log_path="",
-        resolution="1920x1080",
-    ):
-        if not log_path:
-            log_path = getattr(self, "ffmpeg_proxy_sei_log_path", "")
-        proxy_args = [
-            "--ffmpeg",
-            ffmpeg_path,
-            "--listen-url",
-            local_input_url,
-            "--output-url",
-            tiktok_output_url,
-            "--uid",
-            str(self.current_anchor_id or ""),
-            "--device-id",
-            str(self.device_id or ""),
-            "--room-id",
-            str(self.current_room_id or ""),
-            "--aid",
-            str(self.devices.get(self.device_type, {}).get('aid', '1233' if self.device_type == 'mobile' else '8311')),
-            "--device-type",
-            self.device_type,
-            "--config-path",
-            self.account_store.profile_path(self.account_id),
-            "--fps",
-            "60",
-            "--resolution",
-            resolution,
-            "--timeout",
-            str(LOCAL_PROXY_LISTEN_TIMEOUT_SECONDS),
-            "--log",
-            log_path,
-        ]
-
-        if _is_packaged_app():
-            return [_app_executable_path(), "--sei-proxy", *proxy_args]
-
-        sei_proxy = os.path.join(_runtime_base_dir(), "Libs", "ffmpeg_sei_proxy.py")
-        if os.path.exists(sei_proxy):
-            self.ffmpeg_proxy_sei_log_path = os.path.join(_runtime_logs_dir(), "ffmpeg_proxy_sei.log")
-            return [sys.executable, sei_proxy, *proxy_args]
-
-        return [
-            ffmpeg_path,
-            "-hide_banner",
-            "-loglevel",
-            "info",
-            "-rtmp_listen",
-            "1",
-            "-timeout",
-            str(LOCAL_PROXY_LISTEN_TIMEOUT_SECONDS),
-            "-i",
-            local_input_url,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-c",
-            "copy",
-            "-map_metadata",
-            "-1",
-            "-f",
-            "flv",
-            tiktok_output_url,
-        ]
-
-    def _launch_sei_proxy(self, command, log_file, log_path, sei_log_path, process_attribute):
-        # process_attribute: "ffmpeg_proxy_process" or "ffmpeg_proxy_portrait_process"
-        if '--output-url' in command:
-            # Unique to this launch, so a prior crash cannot label a new one.
-            report_path = log_path + '.' + secrets.token_hex(8) + '.error.json'
-            self._proxy_error_reports[process_attribute] = report_path
-            command = [*command, '--error-report', report_path]
-        log_file.write(
-            "[proxy] command: "
-            + " ".join(_mask_stream_url(str(part)) for part in command)
-            + "\n"
-        )
-        log_file.flush()
-        creationflags = 0
-        if os.name == "nt":
-            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
-            creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        # Give the proxy child a key even if it cannot read the settings file.
-        child_env = os.environ.copy()
-        rapidapi_key = self.get_rapidapi_key()
-        if rapidapi_key:
-            child_env["RAPIDAPI_KEY"] = rapidapi_key
-        setattr(self, process_attribute, (yield Work(subprocess.Popen, command,
-            cwd=_runtime_base_dir(),
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            env=child_env, label='Preparing local FFmpeg proxy signatures…')))
-
-        (yield Work(time.sleep, 0.35, label='Preparing local FFmpeg proxy signatures…'))
-        process = getattr(self, process_attribute)
-        return_code = process.poll()
-        if return_code is not None:
-            tail = (yield Work(_safe_log_tail, log_path, label='Preparing local FFmpeg proxy signatures…'))
-            details = f"\n\nFFmpeg log tail:\n{tail}" if tail else ""
-            error = self.proxy_failure(process_attribute, f"FFmpeg proxy exited early with code {return_code}.{details}")
-            self.stop_ffmpeg_proxy(clear_status=False)
-            raise error
-
-        self.set_proxy_status("Preparing local FFmpeg proxy signatures...")
-        if not (yield Work(self.wait_for_ffmpeg_proxy_listener, timeout_seconds=25,
-            process=process,
-            sei_log_path=sei_log_path, label='Preparing local FFmpeg proxy signatures…')):
-            return_code = process.poll() if process is not None else None
-            tail = (yield Work(_safe_log_tail, sei_log_path, label='Preparing local FFmpeg proxy signatures…'))
-            details = f"\n\nSEI proxy log tail:\n{tail}" if tail else ""
-            if return_code is not None:
-                error = self.proxy_failure(process_attribute, f"FFmpeg proxy exited before the local listener was ready with code {return_code}.{details}")
-            else:
-                error = RuntimeError(f"FFmpeg proxy did not open the local listener in time.{details}")
-            self.stop_ffmpeg_proxy(clear_status=False)
-            raise error
-
-    def proxy_failure(self, process_attribute, message):
-        path = self._proxy_error_reports.pop(process_attribute, '')
-        cause = read_proxy_error(path)
-        if path:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        return OperationError(message, cause) if cause is not None else RuntimeError(message)
-
-    def start_ffmpeg_proxy(self, tiktok_output_url, defer_display=False):
-        # defer_display: dual layout suppresses the reveal of the landscape
-        # URL/key fields here so they appear at the same moment as the
-        # portrait fields (the portrait proxy's start performs the single
-        # combined refresh once both listeners are up).
-        self.stop_ffmpeg_proxy(clear_status=False)
-        for cleanup in self._proxy_cleanup_threads:
-            yield Work(cleanup.join, label='Stopping previous FFmpeg proxy…')
-        self._proxy_cleanup_threads.clear()
-        if not tiktok_output_url:
-            raise RuntimeError("Missing TikTok RTMP URL for local FFmpeg proxy.")
-
-        self.local_proxy_starting = True
-        self.show_real_stream_credentials = False
-        self.refresh_stream_credentials_display()
-
-        ffmpeg_path = _bundled_ffmpeg_path()
-        try:
-            self.local_proxy_port = _pick_local_proxy_port(LOCAL_PROXY_DEFAULT_PORT)
-            self.local_proxy_stream_key = LOCAL_PROXY_STREAM_KEY
-            self.local_proxy_server_url = f"rtmp://127.0.0.1:{self.local_proxy_port}/{LOCAL_PROXY_APP_NAME}"
-            local_input_url = f"{self.local_proxy_server_url}/{self.local_proxy_stream_key}"
-            self.ffmpeg_proxy_log_path = os.path.join(_runtime_logs_dir(), LOCAL_PROXY_LOG_NAME)
-            self.ffmpeg_proxy_sei_log_path = os.path.join(_runtime_logs_dir(), "ffmpeg_proxy_sei.log")
-            self.ffmpeg_proxy_log_file = open(self.ffmpeg_proxy_log_path, "w", encoding="utf-8", errors="replace")
-
-            command = self.build_ffmpeg_proxy_command(ffmpeg_path, local_input_url, tiktok_output_url)
-            (yield from self._launch_sei_proxy(
-                command,
-                self.ffmpeg_proxy_log_file,
-                self.ffmpeg_proxy_log_path,
-                self.ffmpeg_proxy_sei_log_path,
-                "ffmpeg_proxy_process",
-            ))
-
-            self.local_proxy_active = True
-            self.local_proxy_starting = False
-            self.show_real_stream_credentials = False
-            self.ffmpeg_proxy_watch_timer.start()
-            if not defer_display:
-                self.set_proxy_status("Proxy ready. Start streaming in OBS.")
-                self.refresh_stream_credentials_display()
-            return True
-        finally:
-            self.local_proxy_starting = False
-
-    def start_portrait_ffmpeg_proxy(self, tiktok_output_url):
-        # Dual layout: second signed listener forwarding to the portrait
-        # (main stream_url) canvas. Signing args are identical to the primary.
-        if not tiktok_output_url:
-            raise RuntimeError("Missing TikTok RTMP URL for the portrait FFmpeg proxy.")
-
-        ffmpeg_path = _bundled_ffmpeg_path()
-        self.local_portrait_proxy_port = _pick_local_proxy_port(LOCAL_PROXY_PORTRAIT_DEFAULT_PORT)
-        if self.local_portrait_proxy_port == self.local_proxy_port:
-            # Never share a port with the primary listener.
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.bind(("127.0.0.1", 0))
-                self.local_portrait_proxy_port = int(sock.getsockname()[1])
-        self.local_portrait_proxy_stream_key = LOCAL_PROXY_PORTRAIT_STREAM_KEY
-        self.local_portrait_proxy_server_url = f"rtmp://127.0.0.1:{self.local_portrait_proxy_port}/{LOCAL_PROXY_PORTRAIT_APP_NAME}"
-        portrait_input_url = f"{self.local_portrait_proxy_server_url}/{self.local_portrait_proxy_stream_key}"
-        self.ffmpeg_proxy_portrait_log_path = os.path.join(_runtime_logs_dir(), LOCAL_PROXY_PORTRAIT_LOG_NAME)
-        self.ffmpeg_proxy_portrait_sei_log_path = os.path.join(_runtime_logs_dir(), "ffmpeg_proxy_portrait_sei.log")
-        self.ffmpeg_proxy_portrait_log_file = open(self.ffmpeg_proxy_portrait_log_path, "w", encoding="utf-8", errors="replace")
-
-        command = self.build_ffmpeg_proxy_command(
-            ffmpeg_path,
-            portrait_input_url,
-            tiktok_output_url,
-            log_path=self.ffmpeg_proxy_portrait_sei_log_path,
-            # Portrait canvas is vertical; the SEI declares the push
-            # dimensions, so report 1080x1920 rather than the landscape
-            # default.
-            resolution="1080x1920",
-        )
-        (yield from self._launch_sei_proxy(
-            command,
-            self.ffmpeg_proxy_portrait_log_file,
-            self.ffmpeg_proxy_portrait_log_path,
-            self.ffmpeg_proxy_portrait_sei_log_path,
-            "ffmpeg_proxy_portrait_process",
-        ))
-
-        self.local_portrait_proxy_active = True
-        self.set_proxy_status("Dual proxies ready. Start streaming in OBS.")
-        # The landscape proxy deferred its display refresh, so this single
-        # refresh is what reveals BOTH endpoints' URL/key fields — they
-        # populate at the same moment instead of trickling in one after
-        # the other.
-        self.refresh_stream_credentials_display()
-        return True
-
-    def stop_ffmpeg_proxy(self, clear_status=True):
-        processes = (
-            (self.ffmpeg_proxy_process, self.ffmpeg_proxy_log_file),
-            (self.ffmpeg_proxy_portrait_process, self.ffmpeg_proxy_portrait_log_file),
-        )
-        self.ffmpeg_proxy_process = None
-        self.ffmpeg_proxy_portrait_process = None
-        self.local_proxy_active = False
-        self.local_portrait_proxy_active = False
-        self.local_proxy_starting = False
-        reports = tuple(self._proxy_error_reports.values())
-        self._proxy_error_reports.clear()
-        self.ffmpeg_proxy_log_file = None
-        self.ffmpeg_proxy_portrait_log_file = None
-        cleanup = None
-        if any(process is not None or log is not None for process, log in processes) or reports:
-            cleanup = threading.Thread(target=reap_processes, args=(processes, reports), daemon=True,
-                                       name='proxy-cleanup')
-            cleanup.start()
-            self._proxy_cleanup_threads = [t for t in self._proxy_cleanup_threads if t.is_alive()]
-            self._proxy_cleanup_threads.append(cleanup)
-
-        if clear_status:
-            self.set_proxy_status("")
-        if hasattr(self, "ffmpeg_proxy_watch_timer"):
-            self.ffmpeg_proxy_watch_timer.stop()
-        self.refresh_stream_credentials_display()
-        return cleanup
-
-    def check_ffmpeg_proxy_health(self):
-        if self._foreground_task is not None:
-            return  # Startup checks own both listeners until the workflow ends.
-        if not self.local_proxy_active and not self.local_portrait_proxy_active:
-            self.ffmpeg_proxy_watch_timer.stop()
-            return
-
-        primary_name = "landscape" if self.dual_layout_active else "primary"
-        checks = (
-            (primary_name, self.ffmpeg_proxy_process, getattr(self, "ffmpeg_proxy_sei_log_path", "")),
-            ("portrait", self.ffmpeg_proxy_portrait_process, getattr(self, "ffmpeg_proxy_portrait_sei_log_path", "")),
-        )
-        for endpoint_name, process, sei_log_path in checks:
-            if process is None:
-                continue
-            return_code = process.poll()
-            if return_code is None:
-                continue
-
-            self.local_proxy_active = False
-            self.local_portrait_proxy_active = False
-            self.ffmpeg_proxy_watch_timer.stop()
-            details = _safe_log_tail(sei_log_path)
-            error = self.proxy_failure(
-                'ffmpeg_proxy_portrait_process' if endpoint_name == 'portrait' else 'ffmpeg_proxy_process',
-                f"The {endpoint_name} FFmpeg proxy stopped with code {return_code}." +
-                (f"\n\nProxy log:\n{details}" if details else ''))
-            self.set_stream_state(is_live=False)
-            self.clear_output_fields()
-            self.set_proxy_status(f"{endpoint_name.capitalize()} FFmpeg proxy stopped with code {return_code}.")
-            self.refresh_stream_credentials_display()
-            self.show_error(error)
-            return
-
     def sync_activity_spinner(self):
         self.activity_spinner.setVisible(bool(self._foreground_task or self._game_tags_loading or
             self.account_info_in_flight or self.device_initialization_in_flight or
@@ -6203,60 +5886,16 @@ class StreamKeyGeneratorWindow(AccentWindow):
                             self.refresh_audience_safety_button, self.browse_cookies_button,
                             self.cookies_path_edit):
                 control.setEnabled(False)
+        elif self.is_live or self.local_proxy_starting:
+            # The agent reads this account's cookies while it streams (spec 3.7 #9).
+            for control in (self.login_button, self.browse_cookies_button, self.cookies_path_edit):
+                control.setEnabled(False)
         else:
             self.browse_cookies_button.setEnabled(True)
             self.cookies_path_edit.setEnabled(True)
         self.sync_activity_spinner()
         self.sync_workspace_actions()
         self.update_account_summary()
-
-    def apply_stream_outputs(self, stream, priority_region="", start_proxy=True, dual_layout=False):
-        if dual_layout and not distinct_push_urls(getattr(stream, 'streamUrl', ''), getattr(stream, 'multiStreamUrl', '')):
-            raise RuntimeError('Dual Layout requires two distinct push URLs before either proxy can start.')
-        self.clear_output_fields()
-        # Set after clear_output_fields, which resets dual_layout_active.
-        self.dual_layout_active = bool(dual_layout and getattr(stream, "multiStreamUrl", ""))
-        self.real_stream_url = getattr(stream, "streamUrl", "")
-        self.real_base_stream_url = getattr(stream, "baseStreamUrl", "")
-        self.real_stream_key = getattr(stream, "streamKey", "")
-        self.real_multi_stream_url = getattr(stream, "multiStreamUrl", "")
-        self.real_multi_stream_key = getattr(stream, "multiStreamKey", "")
-        self.real_share_url = getattr(stream, "streamShareUrl", "")
-        self.current_room_id = getattr(stream, "roomId", "")
-        self.current_stream_id = getattr(stream, "streamId", "")
-        self.current_anchor_id = getattr(stream, "ownerUserId", "")
-        self.active_violation_ids = set()
-        self.stream_priority_region = country_code(
-            priority_region or getattr(stream, 'priority_region_used', ''))
-
-        self.share_url_output.setText(self.real_share_url)
-        self.refresh_stream_credentials_display()
-
-        if start_proxy and (self.real_stream_url or self.real_multi_stream_url):
-            try:
-                # Dual layout: the primary (existing) endpoint forwards to
-                # multi_stream_url (landscape canvas) and the portrait
-                # endpoint forwards to the main stream_url (portrait canvas).
-                primary_target = self.real_multi_stream_url if self.dual_layout_active else self.real_stream_url
-                # Dual layout: the landscape start defers its display
-                # refresh; the portrait start's final refresh reveals both
-                # endpoints at the same time.
-                (yield from self.start_ffmpeg_proxy(primary_target, defer_display=self.dual_layout_active))
-                if self.dual_layout_active:
-                    (yield from self.start_portrait_ffmpeg_proxy(self.real_stream_url))
-            except Exception as exc:
-                self.set_stream_state(is_live=False)
-                self.clear_output_fields()
-                self.set_proxy_status("Local FFmpeg proxy failed to start.")
-                self.refresh_stream_credentials_display()
-                raise RuntimeError(
-                    "Could not start the local FFmpeg proxy:\n\n"
-                    f"{exc}"
-                ) from exc
-
-        self.sync_realtime_stats_timer()
-        self.sync_audience_safety_timer()
-        self.sync_chat()
 
     def changeEvent(self, event):
         # Track activation/minimize to throttle display-only polling. Both
@@ -6304,39 +5943,20 @@ class StreamKeyGeneratorWindow(AccentWindow):
         # skip the audience/ranklist and create_info/room_info detail calls.
         self.sync_audience_safety_timer()
 
-    def sync_anchor_heartbeat_timer(self):
-        should_run = bool(
-            self.is_live
-            and self.current_room_id
-            and self.current_stream_id
-            and self.anchor_ping_status not in (ANCHOR_STATUS_DEFAULT, ANCHOR_STATUS_FINISH)
-        )
-        if should_run:
-            if not self.anchor_heartbeat_timer.isActive():
-                self.anchor_heartbeat_timer.start()
-        else:
-            self.anchor_heartbeat_timer.stop()
-
     def set_stream_state(self, *, is_live, is_paused=False):
-        previous_live = self.is_live
-        previous_paused = self.is_paused
         self.is_live = bool(is_live)
         self.is_paused = bool(is_paused) if self.is_live else False
-        if previous_live != self.is_live or previous_paused != self.is_paused:
-            self.anchor_heartbeat_error_count = 0
         if not self.is_live:
             self.current_room_id = ""
             self.current_stream_id = ""
             self.current_anchor_id = ""
             self.active_violation_ids = set()
             self.stream_priority_region = ""
-            self.anchor_ping_status = ANCHOR_STATUS_DEFAULT
-            self.stop_ffmpeg_proxy(clear_status=True)
-        elif self.is_paused:
-            self.anchor_ping_status = ANCHOR_STATUS_PAUSE
-        elif self.anchor_ping_status in (ANCHOR_STATUS_DEFAULT, ANCHOR_STATUS_FINISH, ANCHOR_STATUS_PAUSE):
-            self.anchor_ping_status = ANCHOR_STATUS_PREPARE
-        self.sync_anchor_heartbeat_timer()
+            self.local_proxy_active = False
+            self.local_portrait_proxy_active = False
+            self.local_proxy_starting = False
+            self.set_proxy_status("")
+            self.refresh_stream_credentials_display()
         self.sync_realtime_stats_timer()
         self.sync_audience_safety_timer()
         self.sync_chat()
@@ -6451,81 +6071,132 @@ class StreamKeyGeneratorWindow(AccentWindow):
                 # callback must not notify again. Uses Qt on every platform.
                 QApplication.beep()
 
-    def start_anchor_ping_loop(self, status=ANCHOR_STATUS_PREPARE, send_immediately=True):
-        self.anchor_ping_status = status
-        self.anchor_heartbeat_error_count = 0
-        self.sync_anchor_heartbeat_timer()
-        if send_immediately:
-            self.send_anchor_heartbeat(force=True)
+    # -- panel <-> background agent (spec 001, 3.7) ---------------------------------------------
+    def agent_call(self, starter, timeout=120):
+        """Turn a callback-style hub call into a Work: ``starter(callback)`` runs on the Qt thread now."""
+        done, box = threading.Event(), []
 
-    def send_anchor_heartbeat(self, force=False):
-        if self.anchor_heartbeat_in_flight or not self.is_live:
-            return
+        def callback(*args):
+            box.extend(args)
+            done.set()
 
-        room_id = self.current_room_id
-        stream_id = self.current_stream_id
-        if not room_id or not stream_id:
-            self.sync_anchor_heartbeat_timer()
-            return
+        starter(callback)
 
-        status = ANCHOR_STATUS_PAUSE if self.is_paused else self.anchor_ping_status
-        if status in (ANCHOR_STATUS_DEFAULT, ANCHOR_STATUS_FINISH):
-            self.sync_anchor_heartbeat_timer()
-            return
+        def wait():
+            if done.wait(timeout):
+                return tuple(box)
+            return None, "The background stream process did not answer in time."
+        return Work(wait)
 
-        self.anchor_heartbeat_in_flight = True
-        priority_region = self.stream_priority_region or self.region_combo.currentText()
+    def agent_command(self, cmd):
+        """Send pause/resume/end to this account's agent and show the state it reports."""
+        account_id = self.account_id
+        snapshot, error = (yield self.agent_call(
+            lambda done: self.agent_hub.send(account_id, cmd, {}, None, done)))
+        if error:
+            raise RuntimeError(error)
+        self.apply_agent_snapshot(snapshot)
 
-        factory = self.stream_factory()
-        device_id, install_id = self.device_id, self.install_id
+    def hand_off_to_agent(self, stream, priority_region, dual_layout, resumed):
+        """Give the room to the account's agent. A room created for this attempt is ended if that fails (D16)."""
+        if dual_layout and not distinct_push_urls(getattr(stream, 'streamUrl', ''), getattr(stream, 'multiStreamUrl', '')):
+            raise RuntimeError('Dual Layout requires two distinct push URLs before either proxy can start.')
+        region = country_code(priority_region or getattr(stream, 'priority_region_used', ''))
+        args = {"room_id": str(getattr(stream, "roomId", "") or ""), "stream_id": str(getattr(stream, "streamId", "") or ""),
+                "anchor_id": str(getattr(stream, "ownerUserId", "") or ""), "priority_region": region,
+                "stream_url": getattr(stream, "streamUrl", "") or "",
+                "multi_stream_url": getattr(stream, "multiStreamUrl", "") or "",
+                "share_url": getattr(stream, "streamShareUrl", "") or "",
+                "dual_layout": bool(dual_layout and getattr(stream, "multiStreamUrl", ""))}
+        account_id = self.account_id
+        self.local_proxy_starting = True
+        self.refresh_stream_credentials_display()
+        snapshot = None
+        ok, error = (yield self.agent_call(lambda done: self.agent_hub.ensure_agent(account_id, done)))
+        if ok:
+            snapshot, error = (yield self.agent_call(
+                lambda done: self.agent_hub.send(account_id, "start", args, None, done)))
+        if error or not snapshot:
+            self.local_proxy_starting = False
+            if not resumed:
+                try:
+                    (yield Work(stream.endStream, device_id=self.device_id, install_id=self.install_id,
+                                priority_region=region, room_id=stream.roomId, stream_id=stream.streamId,
+                                label='Starting LIVE…'))
+                except Exception:
+                    pass  # "already ended" or a network error: the original failure is the one to show
+            raise RuntimeError(f"Could not start the local FFmpeg proxy:\n\n{error or 'No answer from the background process.'}")
+        self.apply_agent_snapshot(snapshot)
 
-        context = (self.device_type, device_id, install_id, room_id, stream_id, status)
-
-        def worker():
-            with factory() as stream:
-                return stream.anchorHeartbeat(
-                    status, device_id=device_id, install_id=install_id,
-                    priority_region=priority_region, room_id=room_id,
-                    stream_id=stream_id, action="Anchor heartbeat")
-
-        BackgroundTask(self, Work(worker),
-                       lambda payload: self.on_anchor_heartbeat_finished(context, payload),
-                       lambda error: self.on_anchor_heartbeat_finished(context, error=error)).start()
-
-    def on_anchor_heartbeat_finished(self, context, payload=None, error=None):
-        self.anchor_heartbeat_in_flight = False
-        self.update_stream_controls()
-        # A request from a finished room must not advance a new room's ping
-        # state or accumulate failures against another selected client.
-        current = (self.device_type, self.device_id, self.install_id,
-                   self.current_room_id, self.current_stream_id)
-        if not self.is_live or tuple(context[:5]) != current:
-            return
-        status = context[5]
-        if error is None:
-            self.anchor_heartbeat_error_count = 0
-            if (status == ANCHOR_STATUS_PREPARE and
-                    self.anchor_ping_status == ANCHOR_STATUS_PREPARE and
-                    _is_room_is_living_payload(payload)):
-                self.anchor_ping_status = ANCHOR_STATUS_LIVING
-            return
-        label = {
-            ANCHOR_STATUS_PREPARE: "Prepare", ANCHOR_STATUS_LIVING: "Live",
-            ANCHOR_STATUS_PAUSE: "Paused", ANCHOR_STATUS_FINISH: "Finish",
-        }.get(status, "Anchor")
-        print(f"{label} heartbeat failed: {error}")
-        if _is_already_ended_error(error):
-            self.anchor_heartbeat_error_count += 1
-            if self.anchor_heartbeat_error_count >= 3:
-                self.stream_ended_remotely.emit("TikTok reports that this LIVE has already ended.")
+    def apply_agent_snapshot(self, snapshot):
+        """Make the panel's LIVE state a copy of the agent's snapshot for the selected account."""
+        snapshot = snapshot or {}
+        state = snapshot.get("state")
+        if state in ("live", "paused"):
+            endpoints = {entry.get("name"): entry for entry in snapshot.get("obs") or []}
+            primary = endpoints.get("landscape") or endpoints.get("primary") or {}
+            portrait = endpoints.get("portrait") or {}
+            self.dual_layout_active = bool(snapshot.get("dual_layout"))
+            self.real_share_url = snapshot.get("share_url") or ""
+            self.current_room_id = snapshot.get("room_id") or ""
+            self.current_stream_id = snapshot.get("stream_id") or ""
+            self.current_anchor_id = snapshot.get("anchor_id") or ""
+            self.stream_priority_region = snapshot.get("priority_region") or ""
+            self.local_proxy_server_url = primary.get("server_url", "")
+            self.local_proxy_stream_key = primary.get("stream_key") or LOCAL_PROXY_STREAM_KEY
+            self.local_proxy_active = bool(primary)
+            self.local_portrait_proxy_server_url = portrait.get("server_url", "")
+            self.local_portrait_proxy_stream_key = portrait.get("stream_key") or LOCAL_PROXY_PORTRAIT_STREAM_KEY
+            self.local_portrait_proxy_active = bool(portrait)
+            self.local_proxy_starting = False
+            self.share_url_output.setText(self.real_share_url)
+            self.refresh_stream_credentials_display()
+            self.set_stream_state(is_live=True, is_paused=state == "paused")
+        elif self.is_live or self.local_proxy_active or self.current_room_id:
+            self.set_stream_state(is_live=False)
+            self.clear_output_fields()
         else:
-            self.anchor_heartbeat_error_count = 0
+            self.update_stream_controls()
 
-    def handle_stream_ended_remotely(self, message):
-        self.set_stream_state(is_live=False)
-        self.clear_output_fields()
-        if message:
-            self.show_info(message)
+    def on_agent_state_changed(self, account_id, snapshot):
+        self._agent_safety.pop(account_id, None)  # a fresh snapshot carries the current count
+        if snapshot:
+            self._lost_accounts.discard(account_id)
+        if account_id == self.account_id:
+            if self._foreground_task is not None:
+                self._agent_sync_pending = True  # the running workflow shows its own result; resync afterwards
+            else:
+                self.apply_agent_snapshot(snapshot)
+        self.refresh_account_list()
+
+    def after_foreground_task(self):
+        if self._agent_sync_pending:
+            self._agent_sync_pending = False
+            self.apply_agent_snapshot(self.agent_hub.snapshot(self.account_id))
+
+    def on_agent_event(self, account_id, name, data):
+        if name == "safety":  # the agent sends no new snapshot when only the violation count changes
+            self._agent_safety[account_id] = dict(data)
+            self.refresh_account_list()
+            return
+        if account_id != self.account_id:
+            return
+        if name == "ended_remotely" and data.get("message"):
+            if self._foreground_task is None:  # a running Pause/Resume/End reports the same fact itself
+                self.show_info(data["message"])
+        elif name == "proxy_error" and data.get("message"):
+            self.show_error(data["message"])
+
+    def on_agent_lost(self, account_id, last_snapshot):
+        self._lost_accounts.add(account_id)
+        account = self.account_store.get(account_id) or {}
+        if account_id == self.account_id:
+            self.apply_agent_snapshot(None)
+        self.refresh_account_list()
+        if last_snapshot.get("state") == "starting" and self._foreground_task is not None:
+            return  # hand_off_to_agent is already ending the new room and reports its own error
+        self.show_error(f"The background stream for {account.get('label') or account_id} stopped. "
+                        "Use Go Live to resume or end the existing room.")
 
     def invalidate_account_refresh(self):
         # A monotonically increasing token also distinguishes Android -> PC
@@ -7098,6 +6769,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         else:
             game_id = "0"
 
+        agent_state = (self.agent_hub.snapshot(self.account_id) or {}).get("state")
+        if agent_state in ("starting", "live", "paused"):
+            self.show_error("This account is already live in the background.")
+            return
+
         if not self.ensure_device_identifiers(show_popup=True):
             return
 
@@ -7187,15 +6863,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
                                 "Dual Layout was requested, but the resumed room has no landscape "
                                 "(multi_stream_url) push URL. Continuing with the main canvas only."
                             )
-                        (yield from self.apply_stream_outputs(
-                            stream,
-                            priority_region=effective_region,
-                            dual_layout=resume_dual,
-                        ))
+                        (yield from self.hand_off_to_agent(stream, effective_region, resume_dual, resumed=True))
                         stream_started = True
-                        self.anchor_ping_status = ANCHOR_STATUS_PREPARE
-                        self.set_stream_state(is_live=True, is_paused=False)
-                        self.start_anchor_ping_loop(ANCHOR_STATUS_PREPARE, send_immediately=True)
                         self.refresh_audience_safety(force=True)
                         self.show_info("Existing stream resumed successfully. Use the local OBS credentials shown in the output fields.")
                         return
@@ -7271,15 +6940,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
                     return
 
                 if created:
-                    (yield from self.apply_stream_outputs(
-                        stream,
-                        priority_region=selected_region,
-                        dual_layout=dual_layout_requested,
-                    ))
+                    (yield from self.hand_off_to_agent(stream, selected_region, dual_layout_requested, resumed=False))
                     stream_started = True
-                    self.anchor_ping_status = ANCHOR_STATUS_PREPARE
-                    self.set_stream_state(is_live=True, is_paused=False)
-                    self.start_anchor_ping_loop(ANCHOR_STATUS_PREPARE, send_immediately=True)
                     self.refresh_realtime_stats(force=True)
                     self.refresh_audience_safety(force=True)
                     self.show_info("Stream created successfully. Use the local OBS credentials shown in the output fields.")
@@ -7304,34 +6966,22 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return
 
         stream_paused = False
-        self.anchor_heartbeat_timer.stop()
         self.pause_live_button.setEnabled(False)
         self.resume_live_button.setEnabled(False)
         self.end_live_button.setEnabled(False)
 
         try:
-            with (yield Work(self.stream_factory())) as stream:
-                (yield Work(stream.pauseStream, device_id=self.device_id,
-                    install_id=self.install_id,
-                    priority_region=self.stream_priority_region or self.region_combo.currentText(),
-                    room_id=self.current_room_id,
-                    stream_id=self.current_stream_id, label='Pausing LIVE…'))
-                stream_paused = True
-                self.anchor_heartbeat_error_count = 0
-                self.anchor_ping_status = ANCHOR_STATUS_PAUSE
-                self.set_stream_state(is_live=True, is_paused=True)
-                self.refresh_realtime_stats(force=True)
-                self.refresh_audience_safety(force=True)
-                self.show_info("Stream paused successfully.")
-        except FileNotFoundError:
-            self.show_error("Cookies JSON file not found or invalid. Select a valid cookies JSON file first.")
+            (yield from self.agent_command("pause"))
+            stream_paused = True
+            self.refresh_realtime_stats(force=True)
+            self.refresh_audience_safety(force=True)
+            self.show_info("Stream paused successfully.")
         except RuntimeError as exc:
             self.show_error(exc)
         except Exception as exc:
             self.show_error(OperationError("Failed to pause stream", exc))
         finally:
             if not stream_paused:
-                self.sync_anchor_heartbeat_timer()
                 self.update_stream_controls()
 
     @foreground('Resuming LIVE…')
@@ -7346,39 +6996,16 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return
 
         stream_resumed = False
-        self.anchor_heartbeat_timer.stop()
         self.pause_live_button.setEnabled(False)
         self.resume_live_button.setEnabled(False)
         self.end_live_button.setEnabled(False)
 
         try:
-            with (yield Work(self.stream_factory())) as stream:
-                room_id = self.current_room_id
-                stream_id = self.current_stream_id
-
-                if not room_id or not stream_id:
-                    if not (yield Work(stream.getContinuableStream, device_id=self.device_id,
-                        install_id=self.install_id,
-                        priority_region=self.stream_priority_region or self.region_combo.currentText(), label='Resuming LIVE…')):
-                        raise RuntimeError("No continuable stream found.")
-                    (yield from self.apply_stream_outputs(stream, priority_region=self.region_combo.currentText()))
-                    room_id = self.current_room_id
-                    stream_id = self.current_stream_id
-
-                (yield Work(stream.resumePausedStream, device_id=self.device_id,
-                    install_id=self.install_id,
-                    priority_region=self.stream_priority_region or self.region_combo.currentText(),
-                    room_id=room_id,
-                    stream_id=stream_id, label='Resuming LIVE…'))
-                stream_resumed = True
-                self.anchor_heartbeat_error_count = 0
-                self.anchor_ping_status = ANCHOR_STATUS_LIVING
-                self.set_stream_state(is_live=True, is_paused=False)
-                self.refresh_realtime_stats(force=True)
-                self.refresh_audience_safety(force=True)
-                self.show_info("Stream resumed successfully.")
-        except FileNotFoundError:
-            self.show_error("Cookies JSON file not found or invalid. Select a valid cookies JSON file first.")
+            (yield from self.agent_command("resume"))
+            stream_resumed = True
+            self.refresh_realtime_stats(force=True)
+            self.refresh_audience_safety(force=True)
+            self.show_info("Stream resumed successfully.")
         except RuntimeError as exc:
             if _is_already_ended_error(exc):
                 self.set_stream_state(is_live=False)
@@ -7390,7 +7017,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.show_error(OperationError("Failed to resume stream", exc))
         finally:
             if not stream_resumed:
-                self.sync_anchor_heartbeat_timer()
                 self.update_stream_controls()
 
     @foreground('Ending LIVE…')
@@ -7400,37 +7026,22 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return
 
         stream_ended = False
-        self.anchor_heartbeat_timer.stop()
         self.pause_live_button.setEnabled(False)
         self.resume_live_button.setEnabled(False)
         self.end_live_button.setEnabled(False)
 
         try:
-            with (yield Work(self.stream_factory())) as stream:
-                if (yield Work(stream.endStream, device_id=self.device_id,
-                    install_id=self.install_id,
-                    priority_region=self.stream_priority_region or self.region_combo.currentText(),
-                    room_id=self.current_room_id,
-                    stream_id=self.current_stream_id, label='Ending LIVE…')):
-                    stream_ended = True
-                    self.set_stream_state(is_live=False)
-                    self.show_info("Stream ended successfully.")
-                    self.clear_output_fields()
-        except FileNotFoundError:
-            self.show_error("Cookies JSON file not found or invalid. Select a valid cookies JSON file first.")
+            (yield from self.agent_command("end"))
+            stream_ended = True
+            self.set_stream_state(is_live=False)
+            self.clear_output_fields()
+            self.show_info("Stream ended successfully.")
         except RuntimeError as exc:
-            if _is_already_ended_error(exc):
-                stream_ended = True
-                self.set_stream_state(is_live=False)
-                self.clear_output_fields()
-                self.show_info("TikTok reports that this LIVE has already ended, so the local stream state was cleared.")
-            else:
-                self.show_error(exc)
+            self.show_error(exc)
         except Exception as exc:
             self.show_error(OperationError("Failed to end stream", exc))
         finally:
             if not stream_ended:
-                self.sync_anchor_heartbeat_timer()
                 self.update_stream_controls()
 
     def closeEvent(self, event):
@@ -7442,12 +7053,27 @@ class StreamKeyGeneratorWindow(AccentWindow):
                 self._foreground_task.cancel()
             event.ignore()
             return
+        self._close_after_task = False  # a Cancel below must not make the next finished task close the panel
+        running = self.agent_hub.live_accounts()
+        if running:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Question)
+            box.setWindowTitle("LIVE still running")
+            box.setText(f"{len(running)} LIVE stream(s) will keep running in the background. "
+                        "Reopen the app to control them.")
+            close_button = box.addButton("Close panel", QMessageBox.AcceptRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(close_button)
+            box.exec()
+            if box.clickedButton() != close_button:
+                event.ignore()
+                return
         self._closing = True
+        self.agent_hub.close()
         self.stop_chat()
         self.invalidate_account_refresh()
         if self.settings_dialog.isVisible():
             self.settings_dialog.reject()
-        self.stop_ffmpeg_proxy(clear_status=True)
         super().closeEvent(event)
 
 
@@ -7838,6 +7464,7 @@ def main():
         print('Panel pipe could not be opened; a second launch will not reach this window.', file=sys.stderr)
     window.resize(1040, 640)
     window.show()
+    window.agent_hub.start()
     code = app.exec()
     server.close()
     panel_lock.release()

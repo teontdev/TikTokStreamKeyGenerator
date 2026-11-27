@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QCoreApplication, QEvent
 from tests import test_client_modes as base
+from tests.gui_helpers import AgentStub
 from Libs.error_reporting import (HostedSignerError, OperationError, SignerFailureKind,
                                  hosted_signer_failure, write_proxy_error, read_proxy_error)
 from Libs import app_paths
@@ -113,34 +114,20 @@ class ErrorReportingTests(unittest.TestCase):
             w.show_rapidapi_error('Signed FFmpeg proxy failed: no space left on device')
         self.assertIn('no space left', critical.call_args.args[2])
 
-    def test_proxy_disk_error_retains_cause_and_neutral_context(self):
+    def test_proxy_disk_error_from_the_agent_keeps_neutral_context_and_goes_offline(self):
         w = self.window()
-        stream = SimpleNamespace(streamUrl='rtmp://example.invalid/live/fixture', roomId='123', streamId='456')
-        disk_error = OSError(errno.ENOSPC, 'No space left on device')
-        with patch.object(w, 'start_ffmpeg_proxy', side_effect=disk_error):
-            with self.assertRaises(RuntimeError) as raised:
-                drive_workflow(w.apply_stream_outputs(stream))
-        self.assertIs(raised.exception.__cause__, disk_error)
+        stream = SimpleNamespace(streamUrl='rtmp://example.invalid/live/fixture', multiStreamUrl='', roomId='123',
+                                 streamId='456', ownerUserId='789', streamShareUrl='', endStream=Mock())
+        AgentStub(w, errors={'start': '[Errno 28] No space left on device'})
+        with self.assertRaises(RuntimeError) as raised:
+            drive_workflow(w.hand_off_to_agent(stream, 'US', False, resumed=True))
         self.assertIn('Could not start the local FFmpeg proxy', str(raised.exception))
         self.assertIn('[Errno 28] No space left on device', str(raised.exception))
         self.assertEqual(w._rapidapi_error_kind(str(raised.exception)), '')
         self.assertFalse(w.is_live)
+        self.assertFalse(w.local_proxy_starting)
         self.assertEqual(w.url_output.text(), '')
         self.assertEqual(w.key_output.text(), '')
-
-    def test_proxy_health_reports_process_and_log_without_guessing_a_signer_failure(self):
-        w = self.window()
-        w.local_proxy_active = True
-        w.ffmpeg_proxy_process = Mock()
-        w.ffmpeg_proxy_process.poll.return_value = 1
-        with patch.object(gui, '_safe_log_tail', return_value='[Errno 28] No space left on device'), \
-                patch.object(w, 'show_error') as report:
-            w.check_ffmpeg_proxy_health()
-        error = report.call_args.args[0]
-        message = str(error)
-        self.assertIn('FFmpeg proxy stopped with code 1', message)
-        self.assertIn('Proxy log:', message)
-        self.assertEqual(w._rapidapi_error_kind(error), '')
 
     def test_signer_type_survives_explicit_wrappers_and_signal_delivery(self):
         w = self.window()
@@ -162,16 +149,6 @@ class ErrorReportingTests(unittest.TestCase):
         self.assertIsNone(hosted_signer_failure(error))
         error.__cause__ = error
         self.assertIsNone(hosted_signer_failure(error))
-
-    def test_proxy_report_recovers_typed_cause_and_never_classifies_log_text(self):
-        w = self.window()
-        path = str(Path(self.temp.name) / 'child-error.json')
-        write_proxy_error(path, HostedSignerError('anything', kind=SignerFailureKind.QUOTA, status_code=429))
-        w._proxy_error_reports['ffmpeg_proxy_process'] = path
-        error = w.proxy_failure('ffmpeg_proxy_process', 'Proxy exited')
-        self.assertEqual(w._rapidapi_error_kind(error), 'quota')
-        self.assertFalse(Path(path).exists())
-        self.assertEqual(w._rapidapi_error_kind(w.proxy_failure('ffmpeg_proxy_process', 'RapidAPI signer HTTP 429')), '')
 
     def test_proxy_reports_preserve_local_origin_and_reject_invalid_metadata(self):
         path = Path(self.temp.name) / 'child-error.json'
@@ -223,32 +200,6 @@ class ErrorReportingTests(unittest.TestCase):
             signer.signed_payload(refresh_signature=False)
         self.assertIs(raised.exception.__cause__, error)
         self.assertIsNone(hosted_signer_failure(raised.exception))
-
-    def test_actual_proxy_child_transfers_type_without_reading_words(self):
-        w = self.window()
-        for is_api in (True, False):
-            log_path = str(Path(self.temp.name) / f'proxy-{is_api}.log')
-            constructor = ("HostedSignerError('unrelated wording', kind=SignerFailureKind.QUOTA)" if is_api else
-                           "RuntimeError('RapidAPI signer HTTP 429: quota exhausted')")
-            script = ("import sys; from Libs.error_reporting import *; "
-                      f"write_proxy_error(sys.argv[-1], {constructor}); sys.exit(1)")
-            def wait_for_exit(**options):
-                options['process'].wait(timeout=5)
-                return False
-            with open(log_path, 'w', encoding='utf-8') as log:
-                w.ffmpeg_proxy_log_file = log
-                with patch.object(w, 'wait_for_ffmpeg_proxy_listener', side_effect=wait_for_exit), \
-                        self.assertRaises(RuntimeError) as raised:
-                    drive_workflow(w._launch_sei_proxy([sys.executable, '-c', script, '--output-url', 'fixture'],
-                        log, log_path, log_path + '.sei', 'ffmpeg_proxy_process'))
-            self.assertEqual(w._rapidapi_error_kind(raised.exception), 'quota' if is_api else '')
-            # Production shutdown deliberately reaps children off the GUI
-            # thread. Wait for that contract before deleting Windows log files.
-            for cleanup in w._proxy_cleanup_threads:
-                cleanup.join(timeout=10)
-                self.assertFalse(cleanup.is_alive())
-            self.assertFalse(w._proxy_error_reports)
-            self.assertFalse(list(Path(self.temp.name).glob('*.error.json')))
 
 
 class SignerBoundaryTests(unittest.TestCase):

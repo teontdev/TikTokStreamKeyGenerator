@@ -234,6 +234,9 @@ class AccountManagerDialog(AccentDialog):
             self.say(f"Added {account['label']}.")
             self.refresh(select=account["id"])
             return
+        if self.is_running(existing["id"]):  # the agent reads these cookies while it streams
+            self.say(f"{existing.get('label', 'The account')} is streaming in the background; end the live first.")
+            return
         destination = os.path.join(self.store.account_dir(existing["id"]), "cookies.json")
         os.makedirs(os.path.dirname(destination), exist_ok=True)
         shutil.copy2(saved_path, destination)
