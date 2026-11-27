@@ -7743,6 +7743,36 @@ def handle_protocol_callback(port, url):
     print(f"Failed to send callback to main process: {last_error}")
 
 
+def _agent_deps():
+    """Everything the background agent needs from this module (spec 001, D18)."""
+    from types import SimpleNamespace
+    from _version import __version__
+    from Libs.app_paths import read_signer_config
+    from Libs.stream_agent import AgentDeps
+
+    def stream_factory(cookies_path, device_type, device_profile, pc_profile=None):
+        return Stream(cookies_path=cookies_path, device_type=device_type,
+                      device_profile=device_profile, pc_profile=pc_profile)
+
+    return AgentDeps(
+        stream_factory=stream_factory, bundled_ffmpeg_path=_bundled_ffmpeg_path,
+        pick_local_proxy_port=_pick_local_proxy_port, runtime_logs_dir=_runtime_logs_dir,
+        app_executable_path=_app_executable_path, runtime_base_dir=_runtime_base_dir,
+        is_packaged_app=_is_packaged_app, mask_stream_url=_mask_stream_url, safe_log_tail=_safe_log_tail,
+        read_proxy_error=read_proxy_error, is_already_ended_error=_is_already_ended_error,
+        is_room_is_living_payload=_is_room_is_living_payload,
+        rapidapi_key=lambda: str(read_signer_config().get('rapidapi_key') or '').strip(),
+        anchor=SimpleNamespace(DEFAULT=ANCHOR_STATUS_DEFAULT, PREPARE=ANCHOR_STATUS_PREPARE,
+                               LIVING=ANCHOR_STATUS_LIVING, PAUSE=ANCHOR_STATUS_PAUSE, FINISH=ANCHOR_STATUS_FINISH),
+        proxy=SimpleNamespace(DEFAULT_PORT=LOCAL_PROXY_DEFAULT_PORT, APP_NAME=LOCAL_PROXY_APP_NAME,
+                              STREAM_KEY=LOCAL_PROXY_STREAM_KEY, LISTEN_TIMEOUT_SECONDS=LOCAL_PROXY_LISTEN_TIMEOUT_SECONDS,
+                              LOG_NAME=LOCAL_PROXY_LOG_NAME, PORTRAIT_DEFAULT_PORT=LOCAL_PROXY_PORTRAIT_DEFAULT_PORT,
+                              PORTRAIT_APP_NAME=LOCAL_PROXY_PORTRAIT_APP_NAME,
+                              PORTRAIT_STREAM_KEY=LOCAL_PROXY_PORTRAIT_STREAM_KEY,
+                              PORTRAIT_LOG_NAME=LOCAL_PROXY_PORTRAIT_LOG_NAME),
+        app_version=__version__)
+
+
 def main():
     if len(sys.argv) == 2 and sys.argv[1] == '--smoke-test':
         from Libs.release_smoke import run
@@ -7776,6 +7806,13 @@ def main():
         url = sys.argv[3] if len(sys.argv) > 3 else ""
         handle_protocol_callback(port, url)
         return
+
+    # Background stream agent: no QApplication, no UI (spec 001, 3.4)
+    if '--agent' in sys.argv[1:]:
+        if '--account' not in sys.argv[1:-1]:
+            raise SystemExit('--agent needs --account <id>')
+        from Libs.stream_agent import run_agent
+        raise SystemExit(run_agent(sys.argv[sys.argv.index('--account') + 1], _agent_deps()))
 
     # Normal GUI mode
     install_font_diagnostics(os.path.join(_runtime_logs_dir(), 'qt-font-warnings.log'))

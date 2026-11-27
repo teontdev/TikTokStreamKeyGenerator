@@ -313,7 +313,7 @@ Test (store trong thư mục tạm; patch `QFileDialog`, `MessageBox`, `read_stu
 
 ---
 
-## [ ] T7 — `Libs/stream_agent.py`: agent chạy ngầm + `--agent`
+## [x] T7 — `Libs/stream_agent.py`: agent chạy ngầm + `--agent`
 
 Depends: T3, T5
 
@@ -377,6 +377,8 @@ Test (fake `Stream`; patch phần khởi động proxy để trả listener gi�
 - Log không chứa stream URL thật.
 
 **Kiểm tay** (chạy từ source): `.venv\Scripts\python TiktokStreamKeyGenerator.py --agent --account <id>` → có `logs/agent_<id>.log`; tiến trình tự thoát sau 120s.
+
+**Kết quả:** `test_stream_agent` 27 test + `test_agent_protocol` 14 + `test_accounts` 19 pass; `_agent_deps()` dựng được. `AgentDeps.stream_factory` nhận 4 tham số `(cookies_path, device_type, device_profile, pc_profile)`. Proxy chết khi đang live → agent phát event `proxy_error`, chuyển `lingering` và gọi `on_remote_end` (không phải `stopped_error`; `stopped_error` chỉ dành cho `start` thất bại, thoát sau 120s như `idle`). `--agent` rẽ nhánh trước khi tạo `QApplication`. Reviewer Opus: đã sửa error/`last_error`/event `proxy_error` giờ đều mask URL có chữ ký; cờ `_pending`/`_heartbeat_in_flight` chỉ xoá khi cùng generation; worker chụp ctx/session trên luồng chính; lượt kiểm vi phạm lúc `lingering` dùng room/region của buổi live vừa xong (D12). Lưu ý cho T9/T10: snapshot vẫn mang nguyên `stream_url`/`multi_stream_url` theo spec 3.5 (pipe chỉ mở cho cùng user Windows) nên panel không được log snapshot; `shutdown` cũng được chấp nhận ở `stopped_error`; khi API vi phạm lỗi, `getViolationStatus` trả list rỗng nên sau khi mạng hồi các vi phạm cũ có thể phát lại event `violation` (T10 chống trùng qua `agent_state`, T9 nên chống trùng thông báo). Chưa kiểm tay chạy `--agent` thật 120s.
 
 ---
 
