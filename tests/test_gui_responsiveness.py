@@ -133,8 +133,10 @@ class ResponsiveTests(unittest.TestCase):
                     safety_hold()
                     if fail:
                         raise RuntimeError('Delayed safety failure')
-                    return {'status': 'OK'}
-                stream.getViolationStatus.side_effect = safety
+                    return {'total': 1}
+                # While live only the audience is fetched (spec 002 D6); it is the delayed call here.
+                stream.getOnlineAudience.side_effect = safety
+                stream.getViolationStatus.return_value = {'status': 'OK'}  # refreshes after the live ended
                 with patch.object(w, 'stream_factory', return_value=lambda: stream), \
                      patch.object(w, 'ensure_rapidapi_signer', return_value=True), \
                      patch.object(w, 'show_info'), patch.object(w, 'show_error') as error:
@@ -153,6 +155,72 @@ class ResponsiveTests(unittest.TestCase):
                     w.device_type_combo.setCurrentIndex(1)
                     self.assertEqual(w.device_type, 'mobile')
                     error.assert_not_called()
+
+    def run_audience_safety(self, w, force=False):
+        stream = MagicMock()
+        stream.__enter__.return_value = stream
+        stream.getOnlineAudience.return_value = {'total': 3}
+        stream.getViolationStatus.return_value = {'status': 'OK'}
+        with patch.object(w, 'stream_factory', return_value=lambda: stream):
+            w.refresh_audience_safety(force=force)
+            wait_until(lambda: not w.audience_safety_in_flight)
+        return stream
+
+    def test_live_panel_leaves_violation_checks_to_the_agent(self):  # spec 002 D6
+        w = self.window()
+        agent = AgentStub(w)
+        w.apply_agent_snapshot(agent.set_state('live'))
+        w.app_in_focus = True
+        w.violation_status_output.setText('previous')
+        w._safety_fetched_at = 0.0  # details already loaded once (empty ones trigger a forced fetch)
+        w._populate_violation_table = Mock()
+        w.on_agent_event(w.account_id, 'safety', {'status': 'Warning', 'active_violation_count': 2})
+        self.assertIn('Warning (2 active)', w.violation_status_output.text())
+        stream = self.run_audience_safety(w)
+        stream.getOnlineAudience.assert_called_once()
+        stream.getViolationStatus.assert_not_called()
+        w._populate_violation_table.assert_not_called()  # last details stay on screen
+        self.assertIn('Monitored by the background stream', w.violation_status_output.text())
+        self.run_audience_safety(w, force=True).getViolationStatus.assert_called_once()
+        w.app_in_focus = False  # unfocused and live: nothing to fetch, no worker at all
+        self.run_audience_safety(w).getViolationStatus.assert_not_called()
+
+    def test_poll_cadence_follows_focus_and_live_state(self):  # spec 002 D7/D8
+        w = self.window()
+        w.app_in_focus = True
+        w.sync_audience_safety_timer()
+        self.assertTrue(w.audience_safety_timer.isActive())
+        self.assertEqual(w.audience_safety_timer.interval(), gui.IDLE_VIOLATION_POLL_MS)
+        agent = AgentStub(w)
+        w.apply_agent_snapshot(agent.set_state('live'))
+        self.assertEqual(w.audience_safety_timer.interval(), gui.AUDIENCE_SAFETY_LIVE_POLL_MS)
+        self.assertEqual(w.realtime_stats_timer.interval(), gui.REALTIME_STATS_POLL_MS)
+        with patch.object(w, 'refresh_realtime_stats'), patch.object(w, 'refresh_audience_safety'):
+            w.app_in_focus = False
+            w.sync_polling_focus()
+            self.assertFalse(w.audience_safety_timer.isActive())
+            self.assertFalse(w.realtime_stats_timer.isActive())
+            w.set_stream_state(is_live=False)
+            self.assertFalse(w.audience_safety_timer.isActive())
+
+    def test_empty_or_stale_safety_details_fetch_immediately(self):  # spec 002 review: no 5-min blank panel
+        w = self.window()
+        w.app_in_focus = True
+        for live, fetched_at, expected in ((False, None, [False]), (True, None, [True]),
+                                           (False, gui.time.monotonic(), []), (True, 0.0, []),
+                                           (False, gui.time.monotonic() - 301, [False])):
+            with self.subTest(live=live, fetched_at=fetched_at):
+                w.is_live, w._safety_fetched_at = live, fetched_at
+                with patch.object(w, 'refresh_audience_safety') as refresh:
+                    w.sync_audience_safety_timer()
+                    QTest.qWait(30)  # let the singleShot(0) fire
+                self.assertEqual([c.kwargs['force'] for c in refresh.call_args_list], expected)
+        # stream ended while an audience-only poll was in flight: its result re-schedules the dropped fetch
+        w.is_live, w._safety_fetched_at = False, None
+        with patch.object(w, 'refresh_audience_safety') as refresh:
+            w.apply_audience_safety({'audience': {}, 'safety': None, 'account_id': w.account_id})
+            QTest.qWait(30)
+        refresh.assert_called_once_with(force=False)
 
     def test_stats_success_and_failure_restore_mode_control_after_end(self):
         for failed in (False, True):

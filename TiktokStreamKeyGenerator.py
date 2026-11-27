@@ -229,7 +229,10 @@ ENABLE_SAFETY_DETAIL_POLLING = True
 # active one, display-only pollers stop; the violation monitor keeps
 # running, slower. The anchor heartbeat always runs: pausing it mid-stream
 # risks TikTok tearing the room down server-side.
-UNFOCUSED_VIOLATION_POLL_SECONDS = 60
+# Spec 002: every poll costs RapidAPI signer requests; display-only data polls slowly.
+REALTIME_STATS_POLL_MS = 15_000
+AUDIENCE_SAFETY_LIVE_POLL_MS = 15_000
+IDLE_VIOLATION_POLL_MS = 300_000
 
 
 def _application_icon():
@@ -3281,11 +3284,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.app_in_focus = True
         self.realtime_stats_in_flight = False
         self.realtime_stats_timer = QTimer(self)
-        self.realtime_stats_timer.setInterval(5000)
+        self.realtime_stats_timer.setInterval(REALTIME_STATS_POLL_MS)
         self.realtime_stats_timer.timeout.connect(self.refresh_realtime_stats)
         self.audience_safety_in_flight = False
         self.audience_safety_timer = QTimer(self)
-        self.audience_safety_timer.setInterval(15000)
+        self.audience_safety_timer.setInterval(IDLE_VIOLATION_POLL_MS)
         self.audience_safety_timer.timeout.connect(self.refresh_audience_safety)
         self.current_anchor_id = ""
         # Local OBS endpoints shown in the output fields: a copy of what the agent reports (spec 3.7 #6).
@@ -3307,6 +3310,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.real_share_url = ""
         self.active_violation_ids = set()
         self.last_active_violation_count = 0
+        self._safety_fetched_at = None  # monotonic time of the last violation fetch shown in the panel
         self.account_store = AccountStore(os.path.dirname(CONFIG_PATH))
         self.account_store.ensure_migrated(CONFIG_PATH, DEFAULT_COOKIES_PATH)
         self.agent_hub = AgentHub(self.account_store, default_lock_dir(), parent=self)
@@ -4692,6 +4696,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.real_share_url = ""
         self.active_violation_ids = set()
         self.last_active_violation_count = 0
+        self._safety_fetched_at = None
         self.local_proxy_server_url = ""
         self.local_proxy_stream_key = LOCAL_PROXY_STREAM_KEY
         self.local_portrait_proxy_server_url = ""
@@ -4848,11 +4853,20 @@ class StreamKeyGeneratorWindow(AccentWindow):
             print(f"Realtime stats refresh failed: {message}")
 
     def sync_audience_safety_timer(self):
-        has_cookies = self.get_cookie_file_status()[0]
-        should_run = bool(has_cookies)
+        # Spec 002 D6/D7: unfocused -> stopped (the agent watches violations while live);
+        # focused -> audience cadence while live, slow violation check otherwise.
+        should_run = bool(self.get_cookie_file_status()[0] and self.app_in_focus)
         if should_run:
+            interval = AUDIENCE_SAFETY_LIVE_POLL_MS if self.is_live else IDLE_VIOLATION_POLL_MS
+            if self.audience_safety_timer.interval() != interval:
+                self.audience_safety_timer.setInterval(interval)
             if not self.audience_safety_timer.isActive():
                 self.audience_safety_timer.start()
+            # QTimer.start() waits a full interval and refocus restarts it, so fetch now when the
+            # panel has no details (account switch, stream end, startup) or the idle ones are stale.
+            last = self._safety_fetched_at
+            if last is None or (not self.is_live and time.monotonic() - last >= IDLE_VIOLATION_POLL_MS / 1000):
+                single_shot(self, 0, lambda: self.refresh_audience_safety(force=self.is_live))
         else:
             self.audience_safety_timer.stop()
 
@@ -5170,12 +5184,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.sync_audience_safety_timer()
             return
 
-        self.audience_safety_in_flight = True
-        self.sync_activity_spinner()
-        if force:
-            self.refresh_audience_safety_button.setEnabled(False)
-            self.refresh_audience_safety_button.setText("Refreshing...")
-
         room_id = self.current_room_id
         # Focus gating: while the window is unfocused, skip the display-only
         # audience fetch — the violation checks below still run.
@@ -5185,8 +5193,20 @@ class StreamKeyGeneratorWindow(AccentWindow):
             and room_id
             and self.app_in_focus
         )
+        # Spec 002 D6: while live the agent already polls violations (and sends Telegram alerts);
+        # the panel only re-checks when the user asks for it.
+        skip_safety = self.is_live and not force
+        if skip_safety and not can_fetch_audience:
+            self._show_agent_safety()
+            return
         if not can_fetch_audience:
             room_id = ""
+
+        self.audience_safety_in_flight = True
+        self.sync_activity_spinner()
+        if force:
+            self.refresh_audience_safety_button.setEnabled(False)
+            self.refresh_audience_safety_button.setText("Refreshing...")
         anchor_id = self.current_anchor_id or getattr(self, "account_user_id_value", "")
         priority_region = self.stream_priority_region or self.region_combo.currentText()
         topic_id = self.get_selected_topic_id() or "5"
@@ -5218,7 +5238,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
                                 else "Audience panel paused (app not focused). Violations are still monitored."
                             ),
                         }
-                    safety = stream.getViolationStatus(
+                    safety = None if skip_safety else stream.getViolationStatus(
                         device_id=device_id,
                         install_id=install_id,
                         priority_region=priority_region,
@@ -5244,12 +5264,21 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return  # the user switched account while this request was running
 
         audience = result.get("audience") or {}
-        safety = result.get("safety") or {}
 
         self.online_audience_total_output.setText(self.format_stat_value(audience.get("total")))
         self.online_audience_preview_output.setText(self.format_stat_value(audience.get("preview_count")))
         ranks = audience.get("ranks") or []
         self._populate_audience_list(ranks, audience.get("bottom_notice"))
+
+        if result.get("safety") is None:  # skipped while live: keep the last details, show the agent's status
+            if self.is_live:
+                self._show_agent_safety()
+            # A fetch scheduled while this request was in flight was dropped; re-check now.
+            # (Not on the error path: a failing fetch would retry in a loop.)
+            self.sync_audience_safety_timer()
+            return
+        safety = result["safety"]
+        self._safety_fetched_at = time.monotonic()
 
         status_text = str(safety.get("status") or "OK")
         self.community_status_output.setText(self._format_community_status(safety))
@@ -5268,6 +5297,13 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.last_active_violation_count = active_count
         self.violation_status_output.setText(status_text)
         self._populate_violation_table(safety)
+
+    def _show_agent_safety(self):
+        """Violation status reported by the current account's agent (no RapidAPI call)."""
+        safety = self._agent_safety.get(self.account_id) or (self.agent_hub.snapshot(self.account_id) or {}).get("safety") or {}
+        count = safety.get("active_violation_count") or 0
+        self.violation_status_output.setText(
+            f"{safety.get('status') or 'OK'} ({count} active) · Monitored by the background stream")
 
     def handle_audience_safety_error(self, message):
         self.audience_safety_in_flight = False
@@ -6010,20 +6046,16 @@ class StreamKeyGeneratorWindow(AccentWindow):
     def sync_polling_focus(self):
         """Re-evaluate poller states after a focus change.
 
-        Unfocused: stats/audience/safety-detail pollers stop, the violation
-        monitor slows to UNFOCUSED_VIOLATION_POLL_SECONDS. Refocused: normal
+        Unfocused: stats and audience/violation pollers stop (the agent keeps
+        watching violations of a live account). Refocused: normal
         cadence resumes and one immediate catch-up refresh updates the
         display-only panels so the numbers are current the moment the user
         looks at the app again.
         """
         if self.app_in_focus:
-            if self.realtime_stats_timer.isActive():
-                self.realtime_stats_timer.setInterval(5000)
-            elif ENABLE_STUDIO_STATS_POLLING and self.is_live and self.current_room_id:
+            if not self.realtime_stats_timer.isActive() and ENABLE_STUDIO_STATS_POLLING \
+                    and self.is_live and self.current_room_id:
                 self.sync_realtime_stats_timer()
-            self.audience_safety_timer.setInterval(15000)
-            if not self.audience_safety_timer.isActive():
-                self.sync_audience_safety_timer()
             if self.is_live:
                 # Catch-up: refresh the now-visible panels right away
                 # instead of waiting out the next (long) interval.
@@ -6032,13 +6064,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         else:
             if self.realtime_stats_timer.isActive():
                 self.realtime_stats_timer.stop()
-            # QTimer intervals are milliseconds — without the * 1000 this
-            # becomes a 60ms timer that, gated only by the in-flight flag,
-            # polls violation_list back-to-back (~35 refreshes/min) and
-            # burns the RapidAPI hourly rate limit in minutes.
-            self.audience_safety_timer.setInterval(UNFOCUSED_VIOLATION_POLL_SECONDS * 1000)
-        # The audience-safety worker reads app_in_focus when it runs, to
-        # skip the audience/ranklist and create_info/room_info detail calls.
+        # Picks the audience/violation cadence for the new focus state (stopped while unfocused).
         self.sync_audience_safety_timer()
 
     def set_stream_state(self, *, is_live, is_paused=False):
@@ -6276,6 +6302,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if name == "safety":  # the agent sends no new snapshot when only the violation count changes
             self._agent_safety[account_id] = dict(data)
             self.refresh_account_list()
+            if account_id == self.account_id and self.is_live:
+                self._show_agent_safety()
             return
         if account_id != self.account_id:
             return

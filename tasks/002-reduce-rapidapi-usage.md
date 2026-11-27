@@ -20,7 +20,8 @@ Memory áp dụng: `BUG-001` (không log exception/URL/header có chứa secret;
   - Test: khẳng định `StreamAgent.SAFETY_MS == 60_000` và timer `safety` dùng giá trị đó (theo cách test hiện có tạo agent trong `test_stream_agent.py`).
   - Verification: `run_tests.py test_stream_agent test_telegram_notify`
 
-- [ ] **T2 — Panel bỏ kiểm tra vi phạm trùng, giãn nhịp** (spec 3.2, D6–D8)
+- [x] **T2 — Panel bỏ kiểm tra vi phạm trùng, giãn nhịp** (spec 3.2, D6–D8)
+  - Kết quả: 3 hằng nhịp mới; live không gọi `getViolationStatus` (trừ Refresh tay), dòng trạng thái lấy từ agent. Verification + full suite pass. Reviewer (Sonnet) 2 Important đã sửa: panel trống chi tiết tới 5 phút (đổi account/hết live/khởi động/alt-tab reset timer) → `_safety_fetched_at` + `single_shot` tải ngay khi chưa có chi tiết hoặc chi tiết idle đã cũ (live tải 1 lần `force=True`); kèm guard `is_live` trước `_show_agent_safety`. Re-review: 1 Important (lần tải bị bỏ khi đang in-flight) → kết quả `safety=None` gọi lại `sync_audience_safety_timer` (không gọi ở nhánh lỗi để tránh lặp). Còn tồn (chấp nhận): Refresh tay lúc live có thể bật popup cho vi phạm agent đã báo Telegram.
   - Chỉ sửa: `TiktokStreamKeyGenerator.py`, `tests/test_gui_responsiveness.py` (hoặc `tests/test_panel_agent.py` nếu test panel/agent nằm ở đó)
   - Thêm hằng `REALTIME_STATS_POLL_MS`, `AUDIENCE_SAFETY_LIVE_POLL_MS`, `IDLE_VIOLATION_POLL_MS`; gom quyết định interval/chạy-dừng vào `sync_audience_safety_timer` theo bảng 5 trường hợp ở spec 3.2; `sync_polling_focus`/`set_stream_state` chỉ gọi hàm đó.
   - `refresh_audience_safety`: `skip_safety = self.is_live and not force`; skip + không fetch audience → return sớm, không tạo thread.
