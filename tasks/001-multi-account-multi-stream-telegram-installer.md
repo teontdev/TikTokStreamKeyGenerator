@@ -89,7 +89,7 @@ Test mới (patch `app_home_dir` sang thư mục tạm):
 
 ---
 
-## [ ] T3 — `Libs/accounts.py`: registry account, profile, agent_state, migrate, khoá
+## [x] T3 — `Libs/accounts.py`: registry account, profile, agent_state, migrate, khoá
 
 Depends: T2
 
@@ -139,6 +139,8 @@ Depends: T2
 - Tên khoá dùng cho agent là `account_id`; panel dùng `"panel"` (dùng ở T6, T7).
 
 **Chỉ sửa:** `Libs/accounts.py` (mới), `tests/test_accounts.py` (mới).
+
+**Kết quả:** Sir yêu cầu tự implement, không giao codex. `test_accounts` 19 test pass; reviewer Opus: sửa finding migrate dở dang (registry ghi sau cùng). Ghi chú: thiếu `config.json` thì tạo account rỗng đúng spec, kể cả khi `cookies.json` mặc định tồn tại.
 
 **Verification:** `.venv\Scripts\python scripts\run_tests.py test_accounts`
 
