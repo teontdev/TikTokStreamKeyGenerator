@@ -32,7 +32,8 @@ if defined UPDATE (
 )
 
 if not defined VERSION (
-    for /f "usebackq delims=" %%v in (`".venv-build\Scripts\python.exe" -c "from _version import __version__ as v; print(v)"`) do set "VERSION=%%v"
+    rem "call" stops cmd from stripping the quotes around a command that starts with a quote.
+    for /f "usebackq delims=" %%v in (`call ".venv-build\Scripts\python.exe" -c "from _version import __version__ as v; print(v)"`) do set "VERSION=%%v"
 )
 if not defined VERSION goto fail
 
