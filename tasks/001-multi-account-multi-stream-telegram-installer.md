@@ -217,7 +217,7 @@ Test mới:
 
 ---
 
-## [ ] T5 — `Libs/agent_protocol.py`: named pipe JSON-lines + mutex
+## [x] T5 — `Libs/agent_protocol.py`: named pipe JSON-lines + mutex
 
 Depends: T1
 
@@ -256,6 +256,8 @@ Test (server và client cùng tiến trình, tên pipe ngẫu nhiên, chờ bằ
 - Request timeout.
 - Server đóng → client nhận `disconnected` và request đang chờ nhận lỗi.
 - `send_once` hoạt động.
+
+**Kết quả:** `test_agent_protocol` 14 test pass. Reviewer (Opus) đã sửa xong: JSON lồng sâu (`RecursionError`) không còn lọt ra event loop; `reply` với kết quả không serialize được trả `Internal error` thay vì im lặng; `_forget`/`subscribe`/id bool của client được chặn. Tên pipe dùng dạng `TikTokStreamKeyGenerator-panel-<tag>` / `-agent-<tag>-<id>` (khác chữ trong spec 3.4 nhưng chỉ nội bộ, T6 trở đi gọi qua `panel_server_name()`/`agent_server_name()`). `reply.connection` là kết nối của request để handler gọi `subscribe`. `send_once` chỉ gọi được từ luồng không chạy server (test chạy nó ở thread riêng).
 
 ---
 
