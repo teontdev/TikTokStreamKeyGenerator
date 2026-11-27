@@ -382,7 +382,7 @@ Test (fake `Stream`; patch phần khởi động proxy để trả listener gi�
 
 ---
 
-## [ ] T8 — `Libs/agent_client.py`: `AgentHub` phía panel
+## [x] T8 — `Libs/agent_client.py`: `AgentHub` phía panel
 
 Depends: T3, T5
 
@@ -414,6 +414,8 @@ Test (server giả bằng `JsonLineServer` với tên được patch qua `agent_
 - `ensure_agent` gọi `spawn` rồi kết nối thành công; `spawn` không tạo server → lỗi sau timeout (patch timeout ngắn).
 - `send` khi chưa kết nối → lỗi ngay.
 - `protocol` khác → `outdated`.
+
+**Kết quả:** `test_agent_client` 13 test + `test_agent_protocol` 14 pass. Quy ước cho T9: `snapshot(id)` là `None` khi chưa có agent hoặc chưa nhận trạng thái nào (đừng suy ra "đã sẵn sàng" từ nó, dùng `ensure_agent`); `agent_state_changed(id, {})` (dict rỗng) báo agent đã biến mất (kể cả thoát bình thường, `agent_lost` chỉ phát khi đang `starting`/`live`/`paused`); `ensure_agent` và `send` không có kết nối gọi callback **đồng bộ**, còn `send` có kết nối gọi callback bất đồng bộ; `ensure_agent` không `spawn` khi lock của account đã bị giữ; `hub.start()` = `poll()` ngay + timer 5s; `hub.close()` khi thoát panel (không phát `agent_lost`, không kết nối lại; agent vẫn chạy). Reviewer Sonnet: đã sửa `close()` phát `agent_lost` giả, vòng chờ `ensure_agent` chạy tiếp sau `close()`, lỗi `subscribe` bị bỏ qua. Chưa dùng được `QProcess.startDetached` thật trong test (chỉ test chọn `pythonw.exe` + đối số).
 
 ---
 
