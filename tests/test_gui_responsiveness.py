@@ -116,6 +116,7 @@ class ResponsiveTests(unittest.TestCase):
         for fail in (False, True):
             with self.subTest(fail=fail):
                 w = self.window()
+                w.workspace_stack.setCurrentWidget(w.workspace_pages['audience'])  # spec 003: audience loads on its tab
                 agent = AgentStub(w)
                 safety_started, safety_release, _, safety_hold = self.hold()
                 stream = MagicMock()
@@ -168,6 +169,7 @@ class ResponsiveTests(unittest.TestCase):
 
     def test_live_panel_leaves_violation_checks_to_the_agent(self):  # spec 002 D6
         w = self.window()
+        w.workspace_stack.setCurrentWidget(w.workspace_pages['audience'])
         agent = AgentStub(w)
         w.apply_agent_snapshot(agent.set_state('live'))
         w.app_in_focus = True
@@ -188,6 +190,7 @@ class ResponsiveTests(unittest.TestCase):
     def test_poll_cadence_follows_focus_and_live_state(self):  # spec 002 D7/D8
         w = self.window()
         w.app_in_focus = True
+        w.workspace_stack.setCurrentWidget(w.workspace_pages['audience'])
         w.sync_audience_safety_timer()
         self.assertTrue(w.audience_safety_timer.isActive())
         self.assertEqual(w.audience_safety_timer.interval(), gui.IDLE_VIOLATION_POLL_MS)
@@ -206,6 +209,7 @@ class ResponsiveTests(unittest.TestCase):
     def test_empty_or_stale_safety_details_fetch_immediately(self):  # spec 002 review: no 5-min blank panel
         w = self.window()
         w.app_in_focus = True
+        w.workspace_stack.setCurrentWidget(w.workspace_pages['safety'])  # spec 003 D4: live details load on this tab
         for live, fetched_at, expected in ((False, None, [False]), (True, None, [True]),
                                            (False, gui.time.monotonic(), []), (True, 0.0, []),
                                            (False, gui.time.monotonic() - 301, [False])):
@@ -221,6 +225,66 @@ class ResponsiveTests(unittest.TestCase):
             w.apply_audience_safety({'audience': {}, 'safety': None, 'account_id': w.account_id})
             QTest.qWait(30)
         refresh.assert_called_once_with(force=False)
+
+    def test_live_polling_follows_the_open_tab(self):  # spec 003 D1-D5
+        w = self.window()
+        w.app_in_focus = True
+        w.set_stream_state(is_live=True)
+        w.current_room_id = 'room-1'
+        w._safety_fetched_at = 0.0  # details already loaded: no forced first fetch in this test
+        w.sync_realtime_stats_timer()
+        w.sync_audience_safety_timer()
+        self.assertFalse(w.realtime_stats_timer.isActive())  # LIVE tab: nothing on screen to refresh
+        self.assertFalse(w.audience_safety_timer.isActive())
+        with patch.object(gui.threading, 'Thread') as thread:
+            w.refresh_realtime_stats()
+        thread.assert_not_called()
+        forced = self.run_audience_safety(w, force=True)  # e.g. after Go Live, from the LIVE tab
+        forced.getOnlineAudience.assert_not_called()
+        self.assertEqual(forced.getViolationStatus.call_args.kwargs['room_id'], 'room-1')  # room info still read
+        with patch.object(w, 'refresh_realtime_stats') as stats, patch.object(w, 'refresh_audience_safety') as audience:
+            w.show_workspace_view('stats')
+            self.assertTrue(w.realtime_stats_timer.isActive())
+            self.assertEqual(w.realtime_stats_timer.interval(), gui.REALTIME_STATS_POLL_MS)
+            stats.assert_called_once_with()
+            w.show_workspace_view('stats')  # unchanged page: no extra refresh
+            stats.assert_called_once_with()
+            w.app_in_focus = False  # focus gating (spec 002) still applies on the right tab
+            w.sync_realtime_stats_timer()
+            self.assertFalse(w.realtime_stats_timer.isActive())
+            w.app_in_focus = True
+            w.show_workspace_view('audience')
+            self.assertFalse(w.realtime_stats_timer.isActive())
+            self.assertTrue(w.audience_safety_timer.isActive())
+            self.assertEqual(w.audience_safety_timer.interval(), gui.AUDIENCE_SAFETY_LIVE_POLL_MS)
+            audience.assert_called_with()
+        self.run_audience_safety(w).getOnlineAudience.assert_called_once()
+        with patch.object(w, 'refresh_realtime_stats'), patch.object(w, 'refresh_audience_safety'):
+            w.show_workspace_view('live')
+        self.assertFalse(w.audience_safety_timer.isActive())
+        with patch.object(gui.threading, 'Thread') as thread:
+            w.refresh_realtime_stats(force=True)  # Refresh Stats button works from any tab
+        thread.assert_called_once()
+
+    def test_idle_violation_check_ignores_the_tab_and_live_details_wait_for_safety(self):  # spec 003 D3/D4
+        w = self.window()
+        w.app_in_focus = True
+        with patch.object(w, 'refresh_audience_safety') as idle_fetch:
+            w.sync_audience_safety_timer()
+            QTest.qWait(30)
+        idle_fetch.assert_called_once_with(force=False)
+        self.assertTrue(w.audience_safety_timer.isActive())  # not live, LIVE tab open
+        self.assertEqual(w.audience_safety_timer.interval(), gui.IDLE_VIOLATION_POLL_MS)
+        w.is_live, w._safety_fetched_at = True, None
+        with patch.object(w, 'refresh_audience_safety') as refresh:
+            w.sync_audience_safety_timer()
+            QTest.qWait(30)
+            refresh.assert_not_called()
+            w.workspace_stack.setCurrentWidget(w.workspace_pages['safety'])
+            w.sync_audience_safety_timer()
+            QTest.qWait(30)
+        refresh.assert_called_once_with(force=True)
+        self.assertFalse(w.audience_safety_timer.isActive())  # Safety tab shows the agent's status, no polling
 
     def test_stats_success_and_failure_restore_mode_control_after_end(self):
         for failed in (False, True):

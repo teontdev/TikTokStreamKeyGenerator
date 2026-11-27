@@ -4506,6 +4506,17 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.workspace_navigation.blockSignals(False)
         if changed and not self._workspace_restoring:
             self.save_config(show_message=False)
+        if changed:  # spec 003 D5: start/stop the pollers for the tab now on screen and refresh it at once
+            self.sync_realtime_stats_timer()
+            self.sync_audience_safety_timer()
+            if self.is_live and key == 'stats':
+                self.refresh_realtime_stats()
+            elif self.is_live and key == 'audience' and self._safety_fetched_at is not None:
+                self.refresh_audience_safety()  # with no details yet, the sync above already scheduled a full fetch
+
+    def _workspace_view_shown(self, key):
+        stack, pages = getattr(self, 'workspace_stack', None), getattr(self, 'workspace_pages', {})
+        return stack is not None and key in pages and stack.currentWidget() is pages[key]
 
     def set_workspace_view_visible(self, key, visible):
         if key not in self.view_actions:
@@ -4791,7 +4802,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         # the window is unfocused the timer stays stopped so no RapidAPI
         # /signatures calls are spent on numbers nobody is looking at.
         if ENABLE_STUDIO_STATS_POLLING and self.app_in_focus:
-            should_run = bool(self.is_live and self.current_room_id)
+            # Spec 003 D1: only while the Stats tab is on screen.
+            should_run = bool(self.is_live and self.current_room_id and self._workspace_view_shown("stats"))
             if should_run:
                 if not self.realtime_stats_timer.isActive():
                     self.realtime_stats_timer.start()
@@ -4829,6 +4841,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         # Unfocused and not user-forced: no stats refresh; sync_polling_focus
         # re-fires this with the timer restarted on refocus.
         if not self.app_in_focus and not force:
+            return
+        if not force and not self._workspace_view_shown("stats"):
             return
 
         self.realtime_stats_in_flight = True
@@ -4902,20 +4916,29 @@ class StreamKeyGeneratorWindow(AccentWindow):
     def sync_audience_safety_timer(self):
         # Spec 002 D6/D7: unfocused -> stopped (the agent watches violations while live);
         # focused -> audience cadence while live, slow violation check otherwise.
-        should_run = bool(self.get_cookie_file_status()[0] and self.app_in_focus)
+        # Spec 003 D2/D3: while live the timer only feeds the Audience tab; the idle violation check runs on any tab.
+        can_poll = bool(self.get_cookie_file_status()[0] and self.app_in_focus)
+        should_run = can_poll and (not self.is_live or self._workspace_view_shown("audience"))
         if should_run:
             interval = AUDIENCE_SAFETY_LIVE_POLL_MS if self.is_live else IDLE_VIOLATION_POLL_MS
             if self.audience_safety_timer.interval() != interval:
                 self.audience_safety_timer.setInterval(interval)
             if not self.audience_safety_timer.isActive():
                 self.audience_safety_timer.start()
-            # QTimer.start() waits a full interval and refocus restarts it, so fetch now when the
-            # panel has no details (account switch, stream end, startup) or the idle ones are stale.
-            last = self._safety_fetched_at
-            if last is None or (not self.is_live and time.monotonic() - last >= IDLE_VIOLATION_POLL_MS / 1000):
-                single_shot(self, 0, lambda: self.refresh_audience_safety(force=self.is_live))
         else:
             self.audience_safety_timer.stop()
+        if not can_poll:
+            return
+        # QTimer.start() waits a full interval and refocus restarts it, so fetch now when the
+        # panel has no details (account switch, stream end, startup) or the idle ones are stale.
+        # Live: load the details once, only when a tab that shows them is open (spec 003 D4).
+        last = self._safety_fetched_at
+        if self.is_live:
+            due = last is None and (self._workspace_view_shown("audience") or self._workspace_view_shown("safety"))
+        else:
+            due = last is None or time.monotonic() - last >= IDLE_VIOLATION_POLL_MS / 1000
+        if due:
+            single_shot(self, 0, lambda: self.refresh_audience_safety(force=self.is_live))
 
     def _audience_entry_user(self, entry):
         if not isinstance(entry, dict):
@@ -5239,6 +5262,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             and self.is_live
             and room_id
             and self.app_in_focus
+            and self._workspace_view_shown("audience")  # spec 003 D2
         )
         # Spec 002 D6: while live the agent already polls violations (and sends Telegram alerts);
         # the panel only re-checks when the user asks for it.
@@ -5246,8 +5270,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if skip_safety and not can_fetch_audience:
             self._show_agent_safety()
             return
-        if not can_fetch_audience:
-            room_id = ""
+        if not self.is_live:
+            room_id = ""  # live keeps it even off the Audience tab: the violation check reads room info with it
 
         self.audience_safety_in_flight = True
         self.sync_activity_spinner()
@@ -5282,7 +5306,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
                             "bottom_notice": (
                                 "Not live. Audience data is unavailable."
                                 if not self.is_live
-                                else "Audience panel paused (app not focused). Violations are still monitored."
+                                else "Audience paused (open the Audience tab or focus the app). "
+                                     "Violations are still monitored."
                             ),
                         }
                     safety = None if skip_safety else stream.getViolationStatus(
