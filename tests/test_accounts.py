@@ -180,8 +180,21 @@ class CookiePayloadTests(unittest.TestCase):
                 accounts.normalize_cookie_payload(payload)
 
     def test_profile_keys_cover_stream_device_and_live_settings(self):
-        for key in ("title", "device_id", "devices", "allow_gifts", "review_flagged"):
+        for key in ("title", "device_id", "devices", "allow_gifts", "review_flagged",
+                    "heartbeat_signature_reuse_seconds"):
             self.assertIn(key, accounts.PROFILE_KEYS)
+
+    def test_heartbeat_signature_reuse_reads_only_known_choices(self):  # spec 002 D2
+        for value, expected in ((0, 0), (30, 30), (60, 60), (None, 0), (45, 0), ("30", 0), ("abc", 0), (True, 0)):
+            self.assertEqual(accounts.heartbeat_signature_reuse_seconds(value), expected, value)
+
+
+class HeartbeatReuseProfileTests(AccountsTestBase):
+    def test_profile_round_trip_keeps_reuse_seconds(self):
+        account = self.store.create()
+        self.store.update_profile(account["id"], heartbeat_signature_reuse_seconds=30)
+        self.store.update_profile(account["id"], title="t")
+        self.assertEqual(self.store.load_profile(account["id"])["heartbeat_signature_reuse_seconds"], 30)
 
 
 if __name__ == "__main__":

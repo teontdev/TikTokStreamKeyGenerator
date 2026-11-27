@@ -77,7 +77,8 @@ if sys.platform == "win32":
 truststore.inject_into_ssl()
 
 from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
-from Libs.accounts import (AccountLock, AccountStore, AccountStoreError, default_lock_dir, load_cookie_entries,
+from Libs.accounts import (HEARTBEAT_SIGNATURE_REUSE_CHOICES, AccountLock, AccountStore, AccountStoreError,
+                           default_lock_dir, heartbeat_signature_reuse_seconds, load_cookie_entries,
                            normalize_cookie_payload)
 from Libs import telegram_notify
 from Libs.data_location_ui import DataLocationPage, ensure_data_dir_available, start_new_panel
@@ -3584,6 +3585,21 @@ class StreamKeyGeneratorWindow(AccentWindow):
         startup_hint = CaptionLabel('Gifts, comments and disclosure apply to new LIVE rooms. Resuming keeps the existing room settings.')
         startup_hint.setWordWrap(True)
         options_grid.addWidget(startup_hint, 6, 0, 1, 2)
+        reuse_label = QLabel('Heartbeat signature reuse (experimental):')
+        allow_label_shrink(reuse_label)
+        self.heartbeat_reuse_combo = QComboBox()
+        for seconds in HEARTBEAT_SIGNATURE_REUSE_CHOICES:
+            self.heartbeat_reuse_combo.addItem(f'{seconds} s' if seconds else 'Off', seconds)
+        self.heartbeat_reuse_combo.setFixedHeight(36)
+        allow_horizontal_shrink(self.heartbeat_reuse_combo)
+        reuse_label.setBuddy(self.heartbeat_reuse_combo)
+        self.heartbeat_reuse_combo.setAccessibleName('Heartbeat signature reuse')
+        self.heartbeat_reuse_combo.setToolTip(
+            'Reuse one RapidAPI signature for heartbeats within this window to save requests. '
+            'TikTok may flag the account for old signatures: try it on a secondary account only, '
+            'and switch back to Off if heartbeats fail. Applies from the next Go Live.')
+        options_grid.addWidget(reuse_label, 7, 0)
+        options_grid.addWidget(self.heartbeat_reuse_combo, 7, 1)
 
         options_grid.setColumnStretch(0, 1)
         options_grid.setColumnStretch(1, 1)
@@ -6523,6 +6539,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             "install_id": self.install_id,
             "dual_layout_supported": self.dual_layout_supported,
             "chat_notification_sound": self.chat_sound_checkbox.isChecked(),
+            "heartbeat_signature_reuse_seconds": self.heartbeat_reuse_combo.currentData(),
         }
         global_settings = {
             "rapidapi_key": self.get_rapidapi_key() if hasattr(self, "get_rapidapi_key") else _configured_rapidapi_key(),
@@ -6632,6 +6649,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.review_flagged_checkbox.setChecked(live_settings.review_flagged)
         self._sync_comment_preferences()
         self.chat_sound_checkbox.setChecked(data.get('chat_notification_sound') is True)
+        self.heartbeat_reuse_combo.setCurrentIndex(self.heartbeat_reuse_combo.findData(
+            heartbeat_signature_reuse_seconds(data.get('heartbeat_signature_reuse_seconds'))))
         self.load_workspace_preferences(config.get('ui', {}))
 
     def check_updates_on_startup(self):

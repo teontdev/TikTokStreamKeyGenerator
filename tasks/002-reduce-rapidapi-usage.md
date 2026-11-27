@@ -35,7 +35,8 @@ Memory áp dụng: `BUG-001` (không log exception/URL/header có chứa secret;
   - Sửa các test cũ đang khẳng định 5000/15000/60000 cho phù hợp nhịp mới (grep `setInterval\|interval()` trong `tests/`).
   - Verification: `run_tests.py test_gui_responsiveness test_panel_agent test_live_chat test_region_context`
 
-- [ ] **T3 — Profile key + lựa chọn trong Settings** (spec 3.3 bước 1, 6)
+- [x] **T3 — Profile key + lựa chọn trong Settings** (spec 3.3 bước 1, 6)
+  - Kết quả: key trong `PROFILE_KEYS`; `HEARTBEAT_SIGNATURE_REUSE_CHOICES` + `heartbeat_signature_reuse_seconds()` đặt ở `Libs/accounts.py` (lệch spec có chủ ý: agent T4 cũng import, tránh agent import module GUI). ComboBox hàng 7 của options grid (sau dòng gợi ý, không chen giữa các hàng có sẵn). Verification pass. Reviewer (Sonnet): APPROVE, không finding.
   - Chỉ sửa: `Libs/accounts.py`, `TiktokStreamKeyGenerator.py`, `tests/test_accounts.py`
   - Thêm `heartbeat_signature_reuse_seconds` vào `PROFILE_KEYS`. ComboBox `Off / 30 s / 60 s` cạnh `chat_sound_checkbox`; lưu int 0/30/60 trong `save_config`, đọc trong `load_config` (giá trị lạ → Off).
   - Test: profile round-trip giữ key; giá trị lạ (vd. 45, "abc") đọc ra Off.
