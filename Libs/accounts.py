@@ -26,13 +26,22 @@ PROFILE_KEYS = (
     *LiveSettings.from_config({}).as_config().keys(),
     "device_type", "devices", "device_id", "install_id", "dual_layout_supported",
     "chat_notification_sound", "heartbeat_signature_reuse_seconds",
+    "stats_source",
 )
+STATS_SOURCES = ("socket", "poll")  # spec 004 D3: socket is the default
 HEARTBEAT_SIGNATURE_REUSE_CHOICES = (0, 30, 60)  # spec 002 D2: experiment, off by default
 
 
 def heartbeat_signature_reuse_seconds(value):
     """Profile value -> 0/30/60; anything else (missing, 45, "abc") means off."""
     return value if type(value) is int and value in HEARTBEAT_SIGNATURE_REUSE_CHOICES else 0
+
+
+def stats_source(value):
+    """Profile value -> "socket"/"poll"; anything else (missing, 1, "abc") means socket."""
+    return value if value in STATS_SOURCES else "socket"
+
+
 GLOBAL_KEYS = ("rapidapi_key", "signer_api_url", "suppress_donation_reminder", "ui",
                "last_account_id", "telegram_enabled", "telegram_chat_id")
 FIRST_PROXY_PORT = 19350

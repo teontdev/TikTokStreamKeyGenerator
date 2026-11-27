@@ -189,6 +189,20 @@ class CookiePayloadTests(unittest.TestCase):
             self.assertEqual(accounts.heartbeat_signature_reuse_seconds(value), expected, value)
 
 
+class StatsSourceTests(AccountsTestBase):
+    def test_reads_only_known_sources_and_defaults_to_socket(self):  # spec 004 D3
+        for value, expected in (("socket", "socket"), ("poll", "poll"), (None, "socket"),
+                                ("abc", "socket"), (1, "socket")):
+            self.assertEqual(accounts.stats_source(value), expected, value)
+        self.assertIn("stats_source", accounts.PROFILE_KEYS)
+
+    def test_profile_round_trip_keeps_stats_source(self):
+        account = self.store.create()
+        self.store.update_profile(account["id"], stats_source="poll")
+        self.store.update_profile(account["id"], title="t")
+        self.assertEqual(self.store.load_profile(account["id"])["stats_source"], "poll")
+
+
 class HeartbeatReuseProfileTests(AccountsTestBase):
     def test_profile_round_trip_keeps_reuse_seconds(self):
         account = self.store.create()

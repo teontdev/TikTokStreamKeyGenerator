@@ -1,4 +1,6 @@
 """Delayed workers must leave Qt timers running and restore UI state safely."""
+import contextlib
+import io
 import os
 import json
 import shutil
@@ -14,6 +16,7 @@ from PySide6.QtCore import QTimer, QCoreApplication, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 from Libs.gui_tasks import BackgroundTask, Work, ForegroundTask
+from Libs.live_chat import RoomStatsUpdate
 from tests import test_client_modes as base
 from tests.gui_helpers import AgentStub
 
@@ -189,6 +192,7 @@ class ResponsiveTests(unittest.TestCase):
 
     def test_poll_cadence_follows_focus_and_live_state(self):  # spec 002 D7/D8
         w = self.window()
+        w.stats_source_combo.setCurrentIndex(w.stats_source_combo.findData('poll'))  # spec 004: timer exists in poll mode only
         w.app_in_focus = True
         w.workspace_stack.setCurrentWidget(w.workspace_pages['audience'])
         w.sync_audience_safety_timer()
@@ -228,6 +232,7 @@ class ResponsiveTests(unittest.TestCase):
 
     def test_live_polling_follows_the_open_tab(self):  # spec 003 D1-D5
         w = self.window()
+        w.stats_source_combo.setCurrentIndex(w.stats_source_combo.findData('poll'))  # spec 004: non-force polls exist in poll mode only
         w.app_in_focus = True
         w.set_stream_state(is_live=True)
         w.current_room_id = 'room-1'
@@ -265,6 +270,85 @@ class ResponsiveTests(unittest.TestCase):
         with patch.object(gui.threading, 'Thread') as thread:
             w.refresh_realtime_stats(force=True)  # Refresh Stats button works from any tab
         thread.assert_called_once()
+
+    def live_stats_window(self, source=None, tab='stats'):
+        w = self.window()
+        if source:
+            w.stats_source_combo.setCurrentIndex(w.stats_source_combo.findData(source))
+        w.app_in_focus = True
+        w.current_room_id = 'room-1'
+        w.set_stream_state(is_live=True)
+        w.workspace_stack.setCurrentWidget(w.workspace_pages[tab])
+        return w
+
+    def stats_texts(self, w):
+        return (w.live_status_stats_output.text(), w.live_viewer_count_output.text(), w.like_count_output.text())
+
+    def test_stats_source_defaults_to_socket_without_automatic_requests(self):  # spec 004 D3/D4
+        w = self.live_stats_window()
+        self.assertEqual(w.stats_source_combo.currentData(), 'socket')
+        w.sync_realtime_stats_timer()
+        self.assertFalse(w.realtime_stats_timer.isActive())
+        with patch.object(gui.threading, 'Thread') as thread, patch.object(w, 'stream_factory') as factory:
+            w.refresh_realtime_stats()
+        thread.assert_not_called()
+        factory.assert_not_called()
+
+    def test_socket_stats_fill_viewers_and_likes_on_any_tab_and_focus(self):  # spec 004 D4/D9
+        for tab, focus in (('stats', True), ('live', True), ('live', False)):
+            with self.subTest(tab=tab, focus=focus):
+                w = self.live_stats_window(tab=tab)
+                w.app_in_focus = focus
+                self.assertEqual(w.new_fans_count_output.placeholderText(), '—')
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    w.chat_client.on_stats(RoomStatsUpdate('room-1', 120, 5000))  # the wiring built by sync_chat
+                    w.on_chat_stats((w._chat_generation, RoomStatsUpdate('room-1', viewer_count=130)))
+                self.assertEqual(out.getvalue().count('Live socket stats active'), 1)  # once per connection
+                self.assertEqual(self.stats_texts(w), ('Live', '130', '5,000'))
+                self.assertEqual(w.viewer_count_output.text(), '')
+
+    def test_force_refresh_in_socket_mode_still_reads_both_endpoints(self):  # spec 004 D4
+        w = self.live_stats_window()
+        stream = MagicMock()
+        stream.__enter__.return_value = stream
+        stream.getRealtimeStats.return_value = {'is_live': True, 'watch_count': 9}
+        stream.getTrendsStats.return_value = {'current_viewers': 4}
+        with patch.object(w, 'stream_factory', return_value=lambda: stream):
+            w.refresh_realtime_stats(force=True)
+            wait_until(lambda: not w.realtime_stats_in_flight)
+        stream.getRealtimeStats.assert_called_once()
+        stream.getTrendsStats.assert_called_once()
+        self.assertEqual((w.viewer_count_output.text(), w.live_viewer_count_output.text()), ('9', '4'))
+
+    def test_switching_the_source_resets_the_fields_and_the_poll_timer(self):  # spec 004 D6/D7
+        w = self.live_stats_window()
+        w.on_chat_stats((w._chat_generation, RoomStatsUpdate('room-1', 120, 5000)))
+        with patch.object(w, 'refresh_realtime_stats') as refresh:
+            w.stats_source_combo.setCurrentIndex(w.stats_source_combo.findData('poll'))
+            refresh.assert_called_once_with()
+        self.assertEqual(self.stats_texts(w), ('', '', ''))
+        self.assertEqual(w.new_fans_count_output.placeholderText(), '')
+        self.assertTrue(w.realtime_stats_timer.isActive())
+        self.assertEqual(w.realtime_stats_timer.interval(), gui.REALTIME_STATS_POLL_MS)
+        w.on_chat_stats((w._chat_generation, RoomStatsUpdate('room-1', 121, 5001)))  # poll mode ignores the socket
+        self.assertEqual(self.stats_texts(w), ('', '', ''))
+        w.stats_source_combo.setCurrentIndex(w.stats_source_combo.findData('socket'))
+        self.assertFalse(w.realtime_stats_timer.isActive())
+        self.assertEqual(self.stats_texts(w), ('Live', '121', '5,001'))  # latest socket numbers come back
+        self.assertEqual(w.account_store.load_profile(w.account_id)['stats_source'], 'socket')
+
+    def test_stale_generation_is_ignored_and_stop_chat_forgets_socket_stats(self):  # spec 004 D8
+        w = self.live_stats_window()
+        w.on_chat_stats((w._chat_generation - 1, RoomStatsUpdate('room-1', 120, 5000)))
+        self.assertEqual(self.stats_texts(w), ('', '', ''))
+        self.assertIsNone(w._socket_stats)
+        w.on_chat_stats((w._chat_generation, RoomStatsUpdate('room-1', 120, 5000)))
+        self.assertEqual(w._socket_stats, {'room_id': 'room-1', 'viewers': 120, 'likes': 5000})
+        w.stop_chat()
+        self.assertIsNone(w._socket_stats)
+        w.on_chat_stats((w._chat_generation, RoomStatsUpdate('room-1', 7, 8)))  # no client: dropped
+        self.assertIsNone(w._socket_stats)
 
     def test_idle_violation_check_ignores_the_tab_and_live_details_wait_for_safety(self):  # spec 003 D3/D4
         w = self.window()

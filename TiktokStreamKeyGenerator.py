@@ -79,7 +79,7 @@ truststore.inject_into_ssl()
 from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
 from Libs.accounts import (HEARTBEAT_SIGNATURE_REUSE_CHOICES, AccountLock, AccountStore, AccountStoreError,
                            default_lock_dir, heartbeat_signature_reuse_seconds, load_cookie_entries,
-                           normalize_cookie_payload)
+                           normalize_cookie_payload, stats_source)
 from Libs import telegram_notify
 from Libs.data_location_ui import DataLocationPage, ensure_data_dir_available, start_new_panel
 from Libs.agent_client import AgentHub
@@ -3251,6 +3251,7 @@ class MobileBroadcastOptions(QWidget):
 
 class StreamKeyGeneratorWindow(AccentWindow):
     chat_messages_received = Signal(object)
+    chat_stats_received = Signal(object)
     chat_status_changed = Signal(object)
     update_checked = Signal(object)
     account_info_loaded = Signal(object)
@@ -3286,6 +3287,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.current_room_id = ""
         self.chat_client = None
         self._chat_generation = 0
+        self._socket_stats = None  # spec 004: {'room_id', 'viewers', 'likes'} last pushed by the chat socket
         self._chat_identity = None
         self._chat_display_room = ''
         self._chat_displayed_gifts = OrderedDict()
@@ -3361,6 +3363,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
         self._build_ui()
         self.chat_messages_received.connect(self.on_chat_messages)
+        self.chat_stats_received.connect(self.on_chat_stats)
         self.chat_status_changed.connect(self.on_chat_status)
         self.update_checked.connect(self.handle_update_check)
         self.account_info_loaded.connect(self.on_account_info_loaded)
@@ -4035,6 +4038,19 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.new_fans_count_output.setFixedHeight(36)
         allow_horizontal_shrink(self.new_fans_count_output)
         add_stats_field(3, 0, "New Fans", self.new_fans_count_output)
+
+        self.stats_source_combo = QComboBox()
+        self.stats_source_combo.addItem("Live socket", "socket")
+        self.stats_source_combo.addItem("Poll every 15 s", "poll")
+        self.stats_source_combo.setFixedHeight(36)
+        allow_horizontal_shrink(self.stats_source_combo)
+        self.stats_source_combo.setAccessibleName('Stats source')
+        self.stats_source_combo.setToolTip(
+            'Live socket: numbers pushed by the live chat connection, 0 extra requests, '
+            'only Live Viewers and Likes. Poll every 15 s: all numbers, about 480 RapidAPI '
+            'requests per hour while the Stats tab is open.')
+        self.stats_source_combo.currentIndexChanged.connect(self.on_stats_source_changed)
+        add_stats_field(3, 2, "Source", self.stats_source_combo)
 
         self.refresh_stats_button = QPushButton("Refresh Stats")
         self.refresh_stats_button.clicked.connect(lambda: self.refresh_realtime_stats(force=True))
@@ -4800,13 +4816,46 @@ class StreamKeyGeneratorWindow(AccentWindow):
         except (TypeError, ValueError):
             return str(value)
 
+    def _stats_from_socket(self):
+        combo = getattr(self, "stats_source_combo", None)  # may be asked while the UI is still being built
+        return combo is None or combo.currentData() != "poll"
+
+    def _apply_stats_source_placeholders(self):
+        placeholder = '—' if self._stats_from_socket() else ''
+        for field in (self.viewer_count_output, self.comment_count_output,
+                      self.share_count_output, self.new_fans_count_output):
+            field.setPlaceholderText(placeholder)
+
+    def _show_socket_stats(self):
+        stats = self._socket_stats
+        if stats is None or stats['room_id'] != str(self.current_room_id):
+            return
+        if stats['viewers'] is not None:
+            self.live_viewer_count_output.setText(self.format_stat_value(stats['viewers']))
+        if stats['likes'] is not None:
+            self.like_count_output.setText(self.format_stat_value(stats['likes']))
+        if self.is_live:
+            self.live_status_stats_output.setText("Live")
+
+    def on_stats_source_changed(self, *_):
+        self.save_config(show_message=False)
+        self.clear_realtime_stats_fields()
+        self._apply_stats_source_placeholders()
+        self.sync_realtime_stats_timer()
+        if self._stats_from_socket():
+            self._show_socket_stats()
+        elif self.is_live and self._workspace_view_shown("stats"):
+            self.refresh_realtime_stats()
+
     def sync_realtime_stats_timer(self):
         # Focus gating: the stats/trends endpoints are display-only; while
         # the window is unfocused the timer stays stopped so no RapidAPI
         # /signatures calls are spent on numbers nobody is looking at.
         if ENABLE_STUDIO_STATS_POLLING and self.app_in_focus:
             # Spec 003 D1: only while the Stats tab is on screen.
-            should_run = bool(self.is_live and self.current_room_id and self._workspace_view_shown("stats"))
+            # Spec 004 D4: the default socket source never polls.
+            should_run = bool(self.is_live and self.current_room_id and self._workspace_view_shown("stats")
+                              and not self._stats_from_socket())
             if should_run:
                 if not self.realtime_stats_timer.isActive():
                     self.realtime_stats_timer.start()
@@ -4844,6 +4893,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         # Unfocused and not user-forced: no stats refresh; sync_polling_focus
         # re-fires this with the timer restarted on refocus.
         if not self.app_in_focus and not force:
+            return
+        if not force and self._stats_from_socket():
             return
         if not force and not self._workspace_view_shown("stats"):
             return
@@ -6185,6 +6236,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._chat_generation += 1
         client, self.chat_client = self.chat_client, None
         self._chat_identity = None
+        self._socket_stats = None  # spec 004 D8: never show the previous room's numbers
         if client is not None:
             client.stop()
 
@@ -6220,7 +6272,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
         self.chat_client = LiveChatClient(identity[0], factory, _build_signature_headers,
             lambda messages: emit(self.chat_messages_received, messages),
-            lambda status: emit(self.chat_status_changed, status))
+            lambda status: emit(self.chat_status_changed, status),
+            on_stats=lambda update: emit(self.chat_stats_received, update))
         self.chat_status.setText('Connecting…')
         try:
             self.chat_client.start()
@@ -6235,6 +6288,19 @@ class StreamKeyGeneratorWindow(AccentWindow):
         generation, status = result
         if generation == self._chat_generation and self.chat_client is not None:
             self.chat_status.setText(status)
+
+    def on_chat_stats(self, result):
+        generation, update = result
+        if generation != self._chat_generation or self.chat_client is None:
+            return
+        if self._socket_stats is None:
+            print(f"Live socket stats active (viewers={update.viewer_count}, likes={update.total_likes})")
+            self._socket_stats = {'room_id': str(self.current_room_id), 'viewers': None, 'likes': None}
+        for key, value in (('viewers', update.viewer_count), ('likes', update.total_likes)):
+            if value is not None:
+                self._socket_stats[key] = value
+        if self._stats_from_socket():
+            self._show_socket_stats()
 
     def on_chat_messages(self, result):
         generation, messages = result
@@ -6634,6 +6700,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             "dual_layout_supported": self.dual_layout_supported,
             "chat_notification_sound": self.chat_sound_checkbox.isChecked(),
             "heartbeat_signature_reuse_seconds": self.heartbeat_reuse_combo.currentData(),
+            "stats_source": self.stats_source_combo.currentData(),
         }
         global_settings = {
             "rapidapi_key": self.get_rapidapi_key() if hasattr(self, "get_rapidapi_key") else _configured_rapidapi_key(),
@@ -6745,6 +6812,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.chat_sound_checkbox.setChecked(data.get('chat_notification_sound') is True)
         self.heartbeat_reuse_combo.setCurrentIndex(self.heartbeat_reuse_combo.findData(
             heartbeat_signature_reuse_seconds(data.get('heartbeat_signature_reuse_seconds'))))
+        self.stats_source_combo.blockSignals(True)  # loading must not save back or refresh
+        self.stats_source_combo.setCurrentIndex(self.stats_source_combo.findData(stats_source(data.get('stats_source'))))
+        self.stats_source_combo.blockSignals(False)
+        self._apply_stats_source_placeholders()
         self.load_workspace_preferences(config.get('ui', {}))
 
     def check_updates_on_startup(self):

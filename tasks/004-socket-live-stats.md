@@ -34,7 +34,15 @@ Memory áp dụng: `BUG-002` (hoãn lời gọi trên cửa sổ bằng `single_
   - Verification: `run_tests.py test_live_chat`
   - Review: `reviewer` Sonnet. Input là protobuf từ mạng, nhưng chỉ đọc số nguyên trong `try/except` sẵn có.
 
-- [ ] **T2 — Combo nguồn Stats; chế độ socket mặc định, không poll; poll 15 s dự phòng** (spec D3–D9, mục 4.2) · Depends: T1
+- [x] **T2 — Combo nguồn Stats; chế độ socket mặc định, không poll; poll 15 s dự phòng** (spec D3–D9, mục 4.2) · Depends: T1
+  - Kết quả:
+    - Người viết: subagent Sonnet. Codex đã bị dừng theo yêu cầu của Sir vì chạy lâu.
+    - Verification pass, 120 test.
+    - Lệch brief có chủ đích:
+      - dùng `save_config(show_message=False)` để không bật popup "Settings saved";
+      - không reset thêm trong nhánh identity của `sync_chat`, vì `stop_chat` đã reset.
+    - Reviewer (Sonnet): APPROVE. Reviewer đã lần theo luồng đổi account giữa account socket và account poll; `set_stream_state` đồng bộ lại timer, đúng.
+  - Gợi ý chưa làm (chấp nhận): một lượt poll đang bay lúc chuyển poll → socket có thể ghi số poll một lần, và update socket kế tiếp sẽ sửa lại.
   - Chỉ sửa: `Libs/accounts.py`, `TiktokStreamKeyGenerator.py`, `tests/test_accounts.py`, `tests/test_gui_responsiveness.py`
   - Làm đúng các bước 1–10 ở spec mục 4.2:
     - profile key `stats_source` và hàm chuẩn hoá;
