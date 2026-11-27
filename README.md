@@ -90,6 +90,30 @@ consumes that report and removes it. Missing or invalid reports produce an
 ordinary proxy error. Message text and human-readable logs never determine
 whether a failure belongs to RapidAPI.
 
+## RapidAPI usage
+
+Every signed TikTok request costs one RapidAPI request, so free plans with a monthly limit can run out during long or frequent streams. What signs requests while you are LIVE (per account):
+
+| Source | Cadence | Requests |
+|---|---|---|
+| Anchor heartbeat (background stream) | every 5 s | ~720 / hour (default) |
+| Violation check (background stream) | every 60 s, details every 4th check | 2–4 per check, ~150 / hour |
+| Stream frame signing | batched, cached 5 min | ~15 / hour |
+| Realtime stats and audience (panel) | every 15 s, only while the window is focused | ~3 per 15 s, ~720 / hour while focused |
+| Violation check (panel, not LIVE) | every 5 min while focused, stopped when unfocused | ~3 per check |
+
+While LIVE the panel does not check violations itself; it shows what the background stream reports. Press **Refresh Audience / Safety** for an immediate full check.
+
+Example: one account streaming 2 hours a day for 30 days with the panel minimized uses about 53,000 requests a month, most of them heartbeats.
+
+Your remaining quota is shown in **Settings → Account** (RapidAPI quota bar) and stored in `logs/rapidapi_quota.json`, updated from the signer's response headers.
+
+### Experimental: heartbeat signature reuse
+
+**Settings → Stream → Heartbeat signature reuse (experimental)** can reuse one heartbeat signature for 30 or 60 seconds instead of signing every 5 seconds. This cuts heartbeat requests from ~720 to ~120 (30 s) or ~60 (60 s) per hour; the example above drops to about 17,000 or 13,500 a month. It is off by default, applies to PC mode only, takes effect on the next Go Live, and a new signature is made whenever the status changes or a heartbeat fails.
+
+TikTok's tolerance for an older signature is unknown and a rejected one may count against the account. Try it on a secondary account first, watch the background stream log (`agent_<id>.log`) for `heartbeat signature reused` and heartbeat errors, and switch back to **Off** if heartbeats fail repeatedly, the LIVE gets closed, or a new violation appears.
+
 ## Requirements
 
 - Python 3.13 for the supported build workflow; Python 3.10+ for source runs with compatible dependencies.

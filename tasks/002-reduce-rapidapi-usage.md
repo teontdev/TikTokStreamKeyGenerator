@@ -58,7 +58,8 @@ Memory áp dụng: `BUG-001` (không log exception/URL/header có chứa secret;
   - Verification: `run_tests.py test_stream_agent test_region_context test_gui_responsiveness` (+ file test mới nếu có)
   - Review: reviewer mức Opus (đụng chữ ký request gửi TikTok).
 
-- [ ] **T5 — README: mục RapidAPI usage** (spec 3.4) · Depends: T1, T2, T4
+- [x] **T5 — README: mục RapidAPI usage** (spec 3.4) · Depends: T1, T2, T4
+  - Kết quả: bảng 5 nguồn, ví dụ 2 h/ngày × 30 ngày (~53.000 / ~17.000 / ~13.500), quota, thử nghiệm và rủi ro. Reviewer (Sonnet) đối chiếu code: APPROVE; đã sửa 1 Important (thiếu số panel ~720/giờ khi focus) và các gợi ý (tên trang Settings → Stream/Account, 13.500, ~3 request/lần check idle).
   - Chỉ sửa: `README.md`
   - Mục `## RapidAPI usage` sau "RapidAPI Signing": bảng nguồn request với nhịp mới, ví dụ ước tính/tháng, cách xem quota, cách bật thử nghiệm và rủi ro (tiếng Anh, theo giọng README).
   - Verification: đọc lại; số trong bảng khớp hằng trong code sau T1–T4.
