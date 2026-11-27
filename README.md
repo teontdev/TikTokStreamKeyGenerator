@@ -117,6 +117,10 @@ If `pip` is not available:
 python -m pip install -r requirements.txt
 ```
 
+### Run from source on Windows
+
+Double-click `run.bat` (or run it from a terminal). The first run creates `.venv` with Python 3.11 and installs the requirements, then starts the app. Use `run.bat --update` to reinstall the requirements.
+
 ## Usage
 
 Run the GUI:
