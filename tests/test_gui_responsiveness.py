@@ -1,6 +1,7 @@
 """Delayed workers must leave Qt timers running and restore UI state safely."""
 import os
 import json
+import shutil
 from pathlib import Path
 import threading
 import time
@@ -31,6 +32,9 @@ class ResponsiveTests(unittest.TestCase):
 
     def window(self):
         Path(self.path).write_text(json.dumps(self.config))
+        # Every window starts from the legacy config, as before accounts existed.
+        (Path(self.temp.name) / 'accounts.json').unlink(missing_ok=True)
+        shutil.rmtree(Path(self.temp.name) / 'accounts', ignore_errors=True)
         window = base.ModeTests.window(self)
         window._game_tags_loading = False
         window.device_initialization_attempted = True

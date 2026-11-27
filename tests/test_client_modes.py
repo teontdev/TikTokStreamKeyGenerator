@@ -50,6 +50,12 @@ class ModeTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def saved_profile(self, index=0):
+        """Per-account settings now live in accounts/<id>/profile.json, not config.json."""
+        registry = json.loads((Path(self.temp.name) / 'accounts.json').read_text())
+        account_id = registry['accounts'][index]['id']
+        return json.loads((Path(self.temp.name) / 'accounts' / account_id / 'profile.json').read_text())
+
     def window(self):
         with patch.object(gui.StreamKeyGeneratorWindow, 'ensure_device_identifiers', return_value=True), \
              patch.object(gui.StreamKeyGeneratorWindow, 'get_cookie_file_status', return_value=(False, 'No cookies')):
@@ -84,10 +90,10 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(w.dual_layout_checkbox.isEnabled())
         w.device_type_combo.setCurrentIndex(1)
         self.assertEqual((w.device_id, w.install_id), ('333', '444'))
-        data = json.loads(Path(self.path).read_text())
+        data = self.saved_profile()
         self.assertEqual(data['devices']['pc']['device_id'], '111')
         self.assertEqual(data['devices']['mobile']['device_id'], '333')
-        self.assertEqual(data['custom_future_option'], 'preserve')
+        self.assertEqual(json.loads(Path(self.path).read_text())['custom_future_option'], 'preserve')
         other = self.window()
         self.assertEqual((other.device_type, other.device_id), ('mobile', '333'))
 
@@ -183,7 +189,7 @@ class ModeTests(unittest.TestCase):
         controls.orientation_combo.setCurrentIndex(1)
         self.assertFalse(controls.orientation_row.isHidden())
         self.assertFalse(w.game_combo.isHidden())
-        data = json.loads(Path(self.path).read_text())
+        data = self.saved_profile()
         profile = data['devices']['mobile']
         self.assertEqual((profile['broadcast_type'], profile['orientation']), ('screen_record', '2'))
         self.assertEqual(data['devices']['pc']['device_id'], '111')
@@ -691,7 +697,7 @@ class ModeTests(unittest.TestCase):
         record.update(device_id='333', install_id='444', registration={'device_token': 'fixture-token'})
         w = self.window()
         w.on_device_registered('mobile', record)
-        data = json.loads(Path(self.path).read_text())
+        data = self.saved_profile()
         self.assertEqual(data['devices']['pc']['device_id'], '111')
         self.assertEqual(data['devices']['mobile']['device_id'], '333')
         self.assertEqual(data['devices']['mobile']['identifiers'], record['identifiers'])

@@ -73,7 +73,8 @@ if sys.platform == "win32":
 
 truststore.inject_into_ssl()
 
-from Libs.app_paths import config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
+from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
+from Libs.accounts import AccountStore, AccountStoreError, load_cookie_entries, normalize_cookie_payload
 from Libs.fluent_ui import (
     CheckBox as QCheckBox, ComboBox as QComboBox, EditableComboBox, LineEdit as QLineEdit,
     PlainTextEdit as QPlainTextEdit,
@@ -480,8 +481,10 @@ def _encode_multipart_form_data(fields, files, boundary=None):
 
 
 class Stream:
-    def __init__(self, cookies_path=None, *, device_type=None, device_profile=None):
+    def __init__(self, cookies_path=None, *, device_type=None, device_profile=None, pc_profile=None):
         config = _load_config_file()
+        # PC device of the selected account; never the one frozen in config.json.
+        self.pc_profile = pc_profile
         kind = normalize_device_type(device_type or config.get('device_type', 'pc'))
         record = device_profile if device_profile is not None else device_records(config).get(kind, {})
         if kind == 'mobile':
@@ -1069,7 +1072,7 @@ class Stream:
             return {}
         if self.client.kind == 'pc':
             return LiveManagement(self, priority_region=priority_region).prepare_creation(changes)
-        record = device_records(_load_config_file()).get('pc', {})
+        record = self.pc_profile or {}
         if not record.get('device_id') or not record.get('install_id'):
             raise RuntimeError('Set up the PC device profile to check subscriber and Star Comments access.')
         owner = self._cookie_account_info(priority_region)
@@ -3210,7 +3213,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
     device_registered = Signal(str, object)
     device_initialization_finished = Signal(object)
 
-    def __init__(self):
+    def __init__(self, account_id=None):
         super().__init__()
         configure_fluent_theme()
         self.setWindowTitle("TikTok Stream Key Generator")
@@ -3309,8 +3312,14 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.real_share_url = ""
         self.active_violation_ids = set()
         self.last_active_violation_count = 0
-        self.cookie_file_path = _configured_cookies_path()
+        self.account_store = AccountStore(os.path.dirname(CONFIG_PATH))
+        self.account_store.ensure_migrated(CONFIG_PATH, DEFAULT_COOKIES_PATH)
+        self.account = self._pick_account(account_id)
+        self.account_id = self.account["id"]
+        self._duplicate_account_warned = False
+        self.cookie_file_path = self.account_store.cookies_path(self.account)
         self.rapidapi_key = _configured_rapidapi_key()
+        self._update_window_title()
 
         self._build_ui()
         self.chat_messages_received.connect(self.on_chat_messages)
@@ -3617,7 +3626,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.cookies_path_edit = QLineEdit()
         self.cookies_path_edit.setFixedHeight(36)
         self.cookies_path_edit.setPlaceholderText("cookies.json")
-        self.cookies_path_edit.editingFinished.connect(self.apply_cookies_path_from_input)
+        self.cookies_path_edit.setReadOnly(True)
         allow_horizontal_shrink(self.cookies_path_edit)
         cookies_row.addWidget(self.cookies_path_edit, 1)
 
@@ -4235,9 +4244,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.settings_dialog.exec()
 
     def _save_workspace_settings(self):
-        typed_path = _normalize_configured_path(self.cookies_path_edit.text().strip() or DEFAULT_COOKIES_PATH)
-        if typed_path != self.get_cookies_path():
-            self.set_cookies_path(typed_path, save=False, refresh=True)
         self.update_stream_options_summary()
         self.save_config(show_message=False)
 
@@ -5087,6 +5093,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
         factory = self.stream_factory()
         device_id, install_id = self.device_id, self.install_id
+        request_account_id = self.account_id
 
         def worker():
             try:
@@ -5118,7 +5125,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
                         last_time_hashtag_id=topic_id,
                         include_details=fetch_safety_details,
                     )
-                self.audience_safety_loaded.emit({"audience": audience, "safety": safety})
+                self.audience_safety_loaded.emit(
+                    {"audience": audience, "safety": safety, "account_id": request_account_id})
             except Exception as exc:
                 self.audience_safety_failed.emit(exc)
 
@@ -5131,6 +5139,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.audience_safety_in_flight = False
         self.update_stream_controls()
         self.refresh_audience_safety_button.setText("Refresh Audience / Safety")
+        if result.get("account_id", self.account_id) != self.account_id:
+            return  # the user switched account while this request was running
 
         audience = result.get("audience") or {}
         safety = result.get("safety") or {}
@@ -5222,8 +5232,9 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
     def stream_factory(self):
         from functools import partial
+        records = self.saved_device_records()
         return partial(Stream, cookies_path=self.get_cookies_path(), device_type=self.device_type,
-                       device_profile=self.saved_device_records()[self.device_type])
+                       device_profile=records[self.device_type], pc_profile=records.get('pc'))
 
     def new_stream(self):
         return self.stream_factory()()
@@ -5463,89 +5474,85 @@ class StreamKeyGeneratorWindow(AccentWindow):
         QMessageBox.information(self, 'Device setup details', details)
 
     def normalize_cookie_payload(self, payload):
-        if isinstance(payload, dict):
-            if isinstance(payload.get("cookies"), list):
-                payload = payload["cookies"]
-            elif isinstance(payload.get("Cookie"), list):
-                payload = payload["Cookie"]
-            elif "name" in payload and "value" in payload:
-                payload = [payload]
-            else:
-                raise RuntimeError("JSON file does not look like a cookies export.")
-
-        if not isinstance(payload, list):
-            raise RuntimeError("Cookies JSON must be a list of cookie objects.")
-
-        cookies = []
-        for index, cookie in enumerate(payload, 1):
-            if not isinstance(cookie, dict):
-                raise RuntimeError(f"Cookie entry #{index} is not an object.")
-
-            name = cookie.get("name")
-            value = cookie.get("value")
-            if name in (None, "") or value is None:
-                continue
-
-            entry = dict(cookie)
-            entry["name"] = str(name)
-            entry["value"] = str(value)
-
-            if "expires" not in entry:
-                for key in ("expirationDate", "expiry", "expiration_date"):
-                    if key in entry:
-                        try:
-                            entry["expires"] = int(float(entry[key]))
-                        except (TypeError, ValueError):
-                            pass
-                        break
-
-            if "httpOnly" not in entry and "http_only" in entry:
-                entry["httpOnly"] = bool(entry.get("http_only"))
-            if "sameSite" not in entry and "same_site" in entry:
-                entry["sameSite"] = entry.get("same_site")
-
-            cookies.append(entry)
-
-        if not cookies:
-            raise RuntimeError("No usable cookies with name/value fields were found.")
-
-        return cookies
+        return normalize_cookie_payload(payload)
 
     def load_cookie_entries_from_file(self, path):
-        with open(path, "r", encoding="utf-8-sig") as file:
-            payload = json.load(file)
-        return self.normalize_cookie_payload(payload)
+        return load_cookie_entries(path)
 
     def get_cookies_path(self):
         return _normalize_configured_path(getattr(self, "cookie_file_path", "") or DEFAULT_COOKIES_PATH)
 
+    def _pick_account(self, account_id=None):
+        accounts = self.account_store.load()
+        by_id = {account["id"]: account for account in accounts}
+        last = _load_config_file().get("last_account_id")
+        return by_id.get(account_id) or by_id.get(last) or accounts[0]
+
+    def _update_window_title(self):
+        self.setWindowTitle(f"TikTok Stream Key Generator — {self.account.get('label', '')}")
+
+    def _reset_account_state(self):
+        """Forget everything shown for the previous account/cookies."""
+        self.invalidate_account_refresh()
+        self.stop_chat()
+        self.clear_chat()
+        self._chat_displayed_gifts.clear()
+        self._chat_displayed_message_ids.clear()
+        # The cached dual-layout capability result no longer applies.
+        self.dual_layout_supported = None
+        self.account_can_go_live = None
+        self.account_load_failed = False
+        self.account_username.clear()
+        self.account_status.clear()
+        self.can_go_live_output.clear()
+        self.update_dual_layout_status()
+
     def set_cookies_path(self, path, *, save=True, refresh=True):
         new_path = _normalize_configured_path(path or DEFAULT_COOKIES_PATH)
         if new_path != getattr(self, "cookie_file_path", None):
-            self.invalidate_account_refresh()
-            self.stop_chat()
-            self.clear_chat()
-            self._chat_displayed_gifts.clear()
-            self._chat_displayed_message_ids.clear()
-            # Account switch: the cached dual-layout capability result no
-            # longer applies to the new cookies file.
-            self.dual_layout_supported = None
-            self.account_can_go_live = None
-            self.account_load_failed = False
-            self.account_username.clear()
-            self.account_status.clear()
-            self.can_go_live_output.clear()
-            self.update_dual_layout_status()
+            self._reset_account_state()
         self.cookie_file_path = new_path
         if hasattr(self, "cookies_path_edit"):
-            self.cookies_path_edit.blockSignals(True)
             self.cookies_path_edit.setText(self.cookie_file_path)
-            self.cookies_path_edit.blockSignals(False)
         if save:
-            self.save_config(show_message=False)
+            self.account = self.account_store.update(
+                self.account_id, cookies_path=self.account_store.relative_cookies_path(new_path))
         if refresh:
             self.check_cookies()
         self.sync_chat()
+
+    def switch_account(self, account_id):
+        """Bind the panel to another account. Returns False when refused."""
+        if account_id == self.account_id:
+            return True
+        if self._foreground_task or self.is_live:
+            return False
+        account = self.account_store.get(account_id)
+        if account is None:
+            return False
+        if self.device_initialization_in_flight or self.local_proxy_starting:
+            return False
+        self.save_config(show_message=False)
+        for timer in (self.account_refresh_timer, self.realtime_stats_timer, self.audience_safety_timer):
+            timer.stop()
+        self._reset_account_state()
+        self.clear_output_fields()
+        self._duplicate_account_warned = False
+        # The new account registers its own device IDs on first use.
+        self.device_initialization_attempted = False
+        self.device_initialization_errors = {}
+        self.device_setup_status.clear()
+        self.device_setup_status.hide()
+        self.retry_devices_button.hide()
+        self.account, self.account_id = account, account["id"]
+        self.cookie_file_path = self.account_store.cookies_path(account)
+        self.load_config()
+        self._update_window_title()
+        self.check_cookies()
+        self.sync_chat()
+        self.ensure_device_identifiers()
+        self.refresh_account_info(show_errors=False)
+        return True
 
     def get_cookie_file_status(self):
         cookie_path = self.get_cookies_path()
@@ -5558,13 +5565,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return False, f"Invalid cookies file: {exc}"
 
         return True, f"Using {os.path.basename(cookie_path)} ({len(cookies)} cookies)"
-
-    def apply_cookies_path_from_input(self):
-        typed_path = self.cookies_path_edit.text().strip() if hasattr(self, "cookies_path_edit") else ""
-        self.set_cookies_path(typed_path or DEFAULT_COOKIES_PATH, save=True, refresh=True)
-        has_cookies, _ = self.get_cookie_file_status()
-        if has_cookies:
-            self.refresh_account_info(show_errors=False)
 
     def browse_cookies_file(self):
         start_dir = os.path.dirname(self.get_cookies_path())
@@ -5585,7 +5585,21 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.show_error(f"Invalid cookies JSON: {exc}")
             return
 
-        self.set_cookies_path(file_path, save=True, refresh=True)
+        if self.get_cookie_file_status()[0] and QMessageBox.question(
+                self, "Replace cookies",
+                f"Replace the cookies of {self.account.get('label', 'this account')}?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        destination = os.path.join(self.account_store.account_dir(self.account_id), "cookies.json")
+        try:
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            if os.path.abspath(file_path) != os.path.abspath(destination):
+                shutil.copy2(file_path, destination)
+        except OSError as exc:
+            self.show_error(f"Could not copy the cookies file: {exc}")
+            return
+        self._reset_account_state()
+        self.set_cookies_path(destination, save=True, refresh=True)
         self.refresh_account_info(show_errors=False)
 
     @foreground('Reading LIVE Studio accounts…')
@@ -5599,7 +5613,9 @@ class StreamKeyGeneratorWindow(AccentWindow):
         except StudioCookieError as exc:
             self.show_error(exc)
             return
-        dialog = StudioImportDialog(accounts, output_dir=_runtime_base_dir(), parent=self)
+        output_dir = self.account_store.account_dir(self.account_id)
+        os.makedirs(output_dir, exist_ok=True)
+        dialog = StudioImportDialog(accounts, output_dir=output_dir, parent=self)
         if dialog.exec() != QDialog.Accepted or not dialog.saved_path:
             return
         self.set_cookies_path(dialog.saved_path, save=True, refresh=True)
@@ -5781,7 +5797,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             "--device-type",
             self.device_type,
             "--config-path",
-            CONFIG_PATH,
+            self.account_store.profile_path(self.account_id),
             "--fps",
             "60",
             "--resolution",
@@ -6508,6 +6524,24 @@ class StreamKeyGeneratorWindow(AccentWindow):
         except Exception as exc:
             self.on_account_info_failed((request_id, OperationError("Could not start account refresh", exc) if show_errors else ''))
 
+    def _sync_account_registry(self, username, user_id):
+        if username == "Unknown":
+            return
+        if (self.account.get("username"), self.account.get("user_id")) != (username, user_id):
+            try:
+                self.account = self.account_store.update(
+                    self.account_id, label=f"@{username}", username=username, user_id=user_id)
+            except (OSError, AccountStoreError) as exc:
+                print(f"Could not update the account registry: {exc}")
+                return
+            self._update_window_title()
+        duplicate = user_id and any(
+            other["id"] != self.account_id and other.get("user_id") == user_id
+            for other in self.account_store.load())
+        if duplicate and not self._duplicate_account_warned:
+            self._duplicate_account_warned = True
+            self.show_info(f"@{username} is already registered as another account in this app.")
+
     def apply_account_info(self, info):
         self.account_refresh_timeout.stop()
         self.account_info_in_flight = False
@@ -6526,6 +6560,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         # Kept as a plain attribute (no longer shown in the UI) for callers
         # that need the anchor id, e.g. realtime stats.
         self.account_user_id_value = user_id
+        self._sync_account_registry(username, user_id)
         self.account_status.setText(info.get("status", "Unknown"))
         self.account_can_go_live = bool(info.get("can_go_live", False))
         self.can_go_live_output.setText(str(self.account_can_go_live))
@@ -6576,7 +6611,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         game_id = self.get_selected_game_id() if self.topic_combo.currentText() == "Gaming" else ""
         topic_id = self.get_selected_topic_id()
 
-        data = {
+        profile = {
             "title": self.title_edit.text(),
             "game_tag_id": game_id,
             "hashtag_id": topic_id,
@@ -6589,11 +6624,13 @@ class StreamKeyGeneratorWindow(AccentWindow):
             "devices": self.saved_device_records(),
             "device_id": self.device_id,
             "install_id": self.install_id,
-            "cookies_path": self.get_cookies_path() if hasattr(self, "get_cookies_path") else _configured_cookies_path(),
-            "rapidapi_key": self.get_rapidapi_key() if hasattr(self, "get_rapidapi_key") else _configured_rapidapi_key(),
-            "suppress_donation_reminder": self.suppress_donation_reminder,
             "dual_layout_supported": self.dual_layout_supported,
             "chat_notification_sound": self.chat_sound_checkbox.isChecked(),
+        }
+        global_settings = {
+            "rapidapi_key": self.get_rapidapi_key() if hasattr(self, "get_rapidapi_key") else _configured_rapidapi_key(),
+            "suppress_donation_reminder": self.suppress_donation_reminder,
+            "last_account_id": self.account_id,
             "ui": {
                 **(self._config_extra.get('ui', {}) if isinstance(self._config_extra.get('ui'), dict) else {}),
                 "visible_views": [key for key in self.view_actions if key in self.visible_workspace_views],
@@ -6602,50 +6639,35 @@ class StreamKeyGeneratorWindow(AccentWindow):
             },
         }
 
-        data = {**self._config_extra, **data}
-        # CONFIG_PATH is absolute (app data dir); a CWD-relative "config.json"
-        # would resolve to "/" for Finder-launched macOS .app bundles.
-        # The write is atomic (temp file + os.replace): the SEI proxy child
-        # reads config.json from disk on every signing call, and a plain
-        # truncate-and-write leaves a window where the child sees a partial
-        # file, loses the RapidAPI key, and kills the live proxies.
+        # Per-account settings go to the account profile; config.json keeps only global
+        # settings and is re-read from disk so unknown keys are never dropped. Writes are
+        # atomic because the SEI proxy child reads these files on every signing call.
+        target = self.account_store.profile_path(self.account_id)
         try:
-            os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
-            tmp_path = CONFIG_PATH + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as file:
-                json.dump(data, file, indent=2)
-            os.replace(tmp_path, CONFIG_PATH)
+            self.account_store.update_profile(self.account_id, **profile)
+            target = CONFIG_PATH
+            try:
+                with open(CONFIG_PATH, "r", encoding="utf-8") as file:
+                    current = json.load(file)
+            except (FileNotFoundError, ValueError):
+                current = {}
+            # A locked file (OSError) must abort the save, not overwrite it with only global keys.
+            atomic_write_json(CONFIG_PATH, {**(current if isinstance(current, dict) else {}), **global_settings})
         except OSError as exc:
             if show_message:
-                self.show_error(f"Could not save settings to {CONFIG_PATH}: {exc}")
+                self.show_error(f"Could not save settings to {target}: {exc}")
             return
 
         if show_message:
             self.show_info("Settings saved.")
 
     def load_config(self):
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as file:
-                data = json.load(file)
-        except FileNotFoundError:
-            self.device_id = ""
-            self.install_id = ""
-            self.cookie_file_path = _normalize_configured_path(DEFAULT_COOKIES_PATH)
-            self.rapidapi_key = ""
-            self.dual_layout_supported = None
-            self.update_dual_layout_status()
-            if hasattr(self, "cookies_path_edit"):
-                self.cookies_path_edit.blockSignals(True)
-                self.cookies_path_edit.setText(self.cookie_file_path)
-                self.cookies_path_edit.blockSignals(False)
-            if hasattr(self, "rapidapi_key_edit"):
-                self.rapidapi_key_edit.blockSignals(True)
-                self.rapidapi_key_edit.setText(self.rapidapi_key)
-                self.rapidapi_key_edit.blockSignals(False)
-            self.refresh_device_identifier_fields()
-            return
-
-        self._config_extra = dict(data)
+        config = _load_config_file()
+        # Per-account values come only from the profile: merging the legacy top-level
+        # device_id from config.json would leak one account's device into another.
+        data = self.account_store.load_profile(self.account_id)
+        # Only `ui` is carried over from config.json (kept on save); per-account keys never are.
+        self._config_extra = {**data, 'ui': config.get('ui', {})}
         self.devices = device_records(data)
         self.devices.setdefault('pc', {})
         self.devices.setdefault('mobile', {'device_id': '', 'install_id': ''})
@@ -6660,17 +6682,15 @@ class StreamKeyGeneratorWindow(AccentWindow):
         loaded_install_id = selected.get("install_id", selected.get("iid", ""))
         self.device_id = str(loaded_device_id).strip() if loaded_device_id is not None else ""
         self.install_id = str(loaded_install_id).strip() if loaded_install_id is not None else ""
-        self.cookie_file_path = _normalize_configured_path(data.get("cookies_path", self.cookie_file_path or DEFAULT_COOKIES_PATH))
-        self.rapidapi_key = str(data.get("rapidapi_key", "") or "").strip()
+        self.cookie_file_path = self.account_store.cookies_path(self.account)
+        self.rapidapi_key = str(config.get("rapidapi_key", "") or "").strip()
         if hasattr(self, "cookies_path_edit"):
-            self.cookies_path_edit.blockSignals(True)
             self.cookies_path_edit.setText(self.cookie_file_path)
-            self.cookies_path_edit.blockSignals(False)
         if hasattr(self, "rapidapi_key_edit"):
             self.rapidapi_key_edit.blockSignals(True)
             self.rapidapi_key_edit.setText(self.rapidapi_key)
             self.rapidapi_key_edit.blockSignals(False)
-        self.suppress_donation_reminder = data.get("suppress_donation_reminder", False)
+        self.suppress_donation_reminder = config.get("suppress_donation_reminder", False)
         self.dual_layout_supported = selected.get('dual_layout_supported', data.get('dual_layout_supported') if self.device_type == 'pc' else None)
         self.update_dual_layout_status()
 
@@ -6708,7 +6728,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.review_flagged_checkbox.setChecked(live_settings.review_flagged)
         self._sync_comment_preferences()
         self.chat_sound_checkbox.setChecked(data.get('chat_notification_sound') is True)
-        self.load_workspace_preferences(data.get('ui', {}))
+        self.load_workspace_preferences(config.get('ui', {}))
 
     def open_donation_url(self):
         QDesktopServices.openUrl(QUrl("https://buymeacoffee.com/loukious"))
@@ -7661,7 +7681,12 @@ def main():
     install_font_diagnostics(os.path.join(_runtime_logs_dir(), 'qt-font-warnings.log'))
     app = QApplication(sys.argv)
     app.setWindowIcon(_application_icon())
-    window = StreamKeyGeneratorWindow()
+    account_id = sys.argv[sys.argv.index("--account") + 1] if "--account" in sys.argv[1:-1] else None
+    try:
+        window = StreamKeyGeneratorWindow(account_id)
+    except (AccountStoreError, OSError) as exc:
+        QMessageBox.critical(None, "Accounts file unreadable", f"{exc}\n\nFix or remove accounts.json and restart.")
+        sys.exit(1)
     window.resize(1040, 640)
     window.show()
     sys.exit(app.exec())

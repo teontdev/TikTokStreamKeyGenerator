@@ -113,6 +113,7 @@ class SettingsIntegrationTests(unittest.TestCase):
     setUpClass = classmethod(base.ModeTests.setUpClass.__func__)
     setUp = base.ModeTests.setUp
     window = base.ModeTests.window
+    saved_profile = base.ModeTests.saved_profile
 
     @contextlib.contextmanager
     def stream(self, kind='pc', profile=None, response=None):
@@ -195,6 +196,7 @@ class SettingsIntegrationTests(unittest.TestCase):
              patch.object(stream, '_cookie_account_info', return_value={'user_id_str': '123'}), \
              patch.object(gui, '_load_config_file', return_value={'device_id': '111', 'install_id': '222'}), \
              patch.object(gui, 'Stream') as studio_class, patch.object(gui, 'LiveManagement') as manager:
+            stream.pc_profile = {'device_id': '111', 'install_id': '222'}
             result = stream._prepare_chat_preferences(LiveSettings(star_comments=True), '')
             studio_class.assert_called_once_with(cookies_path=self.cookies, device_type='pc',
                                                 device_profile={'device_id': '111', 'install_id': '222'})
@@ -271,11 +273,11 @@ class SettingsIntegrationTests(unittest.TestCase):
         window.content_disclosure_combo.setCurrentIndex(window.content_disclosure_combo.findData('both'))
         window.device_type_combo.setCurrentIndex(1)
         window._save_workspace_settings()
-        saved = json.loads(Path(self.path).read_text())
+        saved = self.saved_profile()
         self.assertIs(saved['allow_gifts'], False)
         self.assertIs(saved['allow_comments'], False)
         self.assertEqual(saved['content_disclosure'], 'both')
-        self.assertEqual(saved['custom_future_option'], 'preserve')
+        self.assertEqual(json.loads(Path(self.path).read_text())['custom_future_option'], 'preserve')
         other = self.window()
         self.assertEqual(other.live_start_settings(), LiveSettings(False, False, 'both'))
         self.assertIn('Gifts off', other.stream_options_summary.text())

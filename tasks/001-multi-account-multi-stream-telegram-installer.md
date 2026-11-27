@@ -158,7 +158,7 @@ Test cần có:
 
 ---
 
-## [ ] T4 — Panel gắn vào account đang chọn: tách config/profile, `switch_account`
+## [x] T4 — Panel gắn vào account đang chọn: tách config/profile, `switch_account`
 
 Depends: T3
 
@@ -212,6 +212,8 @@ Test mới:
 - `apply_account_info` cập nhật label trong registry.
 
 **Kiểm tay:** `run.bat` với config cũ thật → account, cookies, device giữ nguyên.
+
+**Kết quả:** `test_account_binding` (15 test mới) + `test_client_modes`, `test_device_setup`, `test_live_settings`, `test_account_loading`, `test_campaigns`, `test_gui_responsiveness`, `test_region_context`, cộng `test_studio_cookies`, `test_accounts`, `test_app_paths` pass. Ngoài danh sách "Chỉ sửa" phải sửa thêm `tests/test_studio_cookies.py` (`output_dir` nay là thư mục account; bỏ patch `_runtime_base_dir`) và `tests/test_gui_responsiveness.py` (mỗi `window()` xoá `accounts.json` + `accounts/` để mô phỏng config cũ). Test gõ tay đường dẫn cookies ở `test_device_setup` được thay bằng test `set_cookies_path` vì ô cookies nay chỉ đọc. Reviewer Opus: REQUEST CHANGES, đã sửa hết: `Stream.pc_profile` thay cho đọc device PC từ config.json; `switch_account` từ chối khi đang đăng ký device/khởi động proxy, xoá ô vi phạm/stats, reset và tự chạy đăng ký device cho account mới; kết quả audience/safety của account cũ bị bỏ; `_config_extra` chỉ giữ `ui`; `save_config` không ghi đè config khi đọc lỗi OSError; đăng ký trùng `user_id` cảnh báo mỗi phiên; `main()` bắt cả `OSError`.
 
 ---
 

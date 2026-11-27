@@ -39,6 +39,8 @@ class DeviceSetupTests(unittest.TestCase):
     def window(self):
         return base.ModeTests.window(self)
 
+    saved_profile = base.ModeTests.saved_profile
+
     def finish(self):
         self.pending.pop(0)()
 
@@ -133,7 +135,7 @@ class DeviceSetupTests(unittest.TestCase):
             self.assertTrue(w.device_initialization_in_flight)
             self.assertFalse(w.login_button.isEnabled())
             self.assertEqual(len(self.pending), 1)
-            local = json.loads(Path(self.path).read_text())['devices']
+            local = self.saved_profile()['devices']
             self.assertTrue(local['pc']['identifiers']['pc_uuid'])
             self.assertTrue(local['mobile']['identifiers']['android_id'])
             self.finish()
@@ -142,10 +144,10 @@ class DeviceSetupTests(unittest.TestCase):
         self.assertFalse(w.device_initialization_in_flight)
         self.assertTrue(w.login_button.isEnabled())
         self.assertEqual((w.device_id, w.install_id), ('111', '222'))
-        saved = json.loads(Path(self.path).read_text())
+        saved = self.saved_profile()
         self.assertEqual(saved['devices']['pc']['device_id'], '111')
         self.assertEqual(saved['devices']['mobile']['device_id'], '333')
-        self.assertEqual(saved['custom_future_option'], 'preserve')
+        self.assertEqual(json.loads(Path(self.path).read_text())['custom_future_option'], 'preserve')
         w.device_type_combo.setCurrentIndex(1)
         self.assertEqual((w.device_id, w.install_id), ('333', '444'))
 
@@ -325,7 +327,7 @@ class DeviceSetupTests(unittest.TestCase):
         w.replay_checkbox.setChecked(False)
         w.age_restricted_checkbox.setChecked(True)
         w.settings_dialog.accept()
-        saved = json.loads(Path(self.path).read_text())
+        saved = self.saved_profile()
         self.assertFalse(saved['generate_replay'])
         self.assertTrue(saved['age_restricted'])
         self.assertEqual(saved['devices']['pc']['device_id'], records['pc']['device_id'])
@@ -410,16 +412,16 @@ class DeviceSetupTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIs(w.workspace_stack.currentWidget(), w.workspace_pages['stats'])
 
-    def test_closing_settings_saves_pending_cookie_text_and_clears_old_account(self):
+    def test_changing_cookies_file_saves_it_on_the_account_and_clears_old_account(self):
         w = self.window()
         new_path = str(Path(self.temp.name) / 'other-cookies.json')
         Path(new_path).write_text('[]')
         w.account_username.setText('old_account')
-        w.settings_dialog.show()
-        w.cookies_path_edit.setText(new_path)
-        w.settings_dialog.accept()
-        saved = json.loads(Path(self.path).read_text())
-        self.assertEqual(Path(saved['cookies_path']), Path(new_path))
+        with patch.object(w, 'check_cookies'):
+            w.set_cookies_path(new_path)
+        registry = json.loads((Path(self.temp.name) / 'accounts.json').read_text())
+        self.assertEqual(Path(self.temp.name, registry['accounts'][0]['cookies_path']), Path(new_path))
+        self.assertTrue(w.cookies_path_edit.isReadOnly())
         self.assertEqual(w.account_username.text(), '')
         self.assertEqual(w.account_summary.text(), 'No account loaded')
 

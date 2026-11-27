@@ -165,7 +165,7 @@ class StudioTests(unittest.TestCase):
             dialog.return_value.exec.return_value = gui.QDialog.Accepted
             dialog.return_value.saved_path = str(Path(self.temp.name) / 'cookies_second_account.json')
             drive_workflow(gui.StreamKeyGeneratorWindow.import_studio_cookies.__wrapped__(window))
-            self.assertEqual(dialog.call_args.kwargs['output_dir'], self.temp.name)
+            self.assertEqual(dialog.call_args.kwargs['output_dir'], window.account_store.account_dir(window.account_id))
             load.assert_called_once_with(dialog.return_value.saved_path, save=True, refresh=True)
             refresh.assert_called_once_with(show_errors=True)
 
