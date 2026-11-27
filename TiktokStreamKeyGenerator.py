@@ -3336,8 +3336,9 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if has_startup_cookies:
             self.schedule_account_refresh(900)
         single_shot(self, 0, self.load_game_tags)
-        single_shot(self, 3000, self.show_donation_reminder)
-        single_shot(self, 6000, self.check_updates_on_startup)
+        # TEMP: tạm tắt thông báo donate + update (khôi phục 2 dòng dưới khi cần)
+        # single_shot(self, 3000, self.show_donation_reminder)
+        # single_shot(self, 6000, self.check_updates_on_startup)
 
 
     def _build_ui(self):
