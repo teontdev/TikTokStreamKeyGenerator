@@ -3346,8 +3346,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if has_startup_cookies:
             self.schedule_account_refresh(900)
         single_shot(self, 0, self.load_game_tags)
-        # TEMP: tạm tắt thông báo donate + update (khôi phục 2 dòng dưới khi cần)
-        # single_shot(self, 3000, self.show_donation_reminder)
+        # TEMP: tạm tắt thông báo update (khôi phục dòng dưới khi cần; Updater.py vẫn trỏ repo gốc)
         # single_shot(self, 6000, self.check_updates_on_startup)
 
 
@@ -4111,13 +4110,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.save_config_button.setParent(self)
         self.save_config_button.hide()
 
-        self.donate_button = QPushButton("Donate")
-        self.donate_button.setToolTip("Support development")
-        self.donate_button.clicked.connect(self.open_donation_url)
-        self.donate_button.setFixedHeight(36)
-        allow_button_shrink(self.donate_button)
-        self.donate_button.setParent(self)
-        self.donate_button.hide()
         account_layout.addStretch(1)
         root_layout.addWidget(output_group, 1)
         self.workspace_pages = {'live': self.live_page}
@@ -4381,8 +4373,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
         account_settings = Action('Account settings…', self)
         account_settings.triggered.connect(lambda: self.open_settings('account'))
         self.account_menu.addAction(account_settings)
-        self.account_menu.addSeparator()
-        self.account_menu.addAction(control_action('Support development', self.donate_button))
         self.account_menu_button.setMenu(self.account_menu)
 
         self.views_menu = CheckableMenu('Views', self)
@@ -6615,37 +6605,6 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._sync_comment_preferences()
         self.chat_sound_checkbox.setChecked(data.get('chat_notification_sound') is True)
         self.load_workspace_preferences(config.get('ui', {}))
-
-    def open_donation_url(self):
-        QDesktopServices.openUrl(QUrl("https://buymeacoffee.com/loukious"))
-
-    def show_donation_reminder(self):
-        if self._foreground_task is not None:
-            single_shot(self, 1000, self.show_donation_reminder)
-            return
-        if self.suppress_donation_reminder:
-            return
-
-        msg = QMessageBox(self)
-        msg.setIcon(QMessageBox.Information)
-        msg.setWindowTitle("Support Development")
-        msg.setText("Enjoying this app? Consider supporting its development.")
-
-        dont_show_again = QCheckBox("Never show this message again")
-        msg.setCheckBox(dont_show_again)
-
-        donate_button = msg.addButton("Donate Now", QMessageBox.AcceptRole)
-        msg.addButton(QMessageBox.Ok)
-        donate_button.setStyleSheet("font-weight: bold;")
-
-        msg.exec()
-
-        if dont_show_again.isChecked():
-            self.suppress_donation_reminder = True
-            self.save_config(show_message=False)
-
-        if msg.clickedButton() == donate_button:
-            self.open_donation_url()
 
     def check_updates_on_startup(self):
         def worker():
