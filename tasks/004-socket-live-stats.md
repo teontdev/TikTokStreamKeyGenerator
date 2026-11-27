@@ -60,7 +60,8 @@ Memory áp dụng: `BUG-002` (hoãn lời gọi trên cửa sổ bằng `single_
   - Verification: `run_tests.py test_gui_responsiveness test_live_chat test_accounts test_account_binding test_panel_agent`
   - Review: `reviewer` Sonnet (mặc định Opus nếu diff do codex viết dài hơn 150 dòng). Đây là thay đổi hiển thị và nhịp poll, không đụng tiền, auth hay secret.
 
-- [ ] **T3 — README và smoke trên LIVE thật** (spec mục 2, 6) · Depends: T1, T2
+- [*] **T3 — README và smoke trên LIVE thật** (spec mục 2, 6) · Depends: T1, T2
+  - README: đã xong. Reviewer (Sonnet) APPROVE; đã áp gợi ý ghi "at least 1 request per attempt", vì bootstrap có thể thử nhiều URL. **Còn chờ smoke trên LIVE thật** (bước 1–5 bên dưới), nên task giữ `[*]`.
   - Chỉ sửa: `README.md` (và tasklist để ghi evidence)
   - README, mục `## RapidAPI usage`:
     - Dòng Stats ghi: "Live socket (default): no requests, live viewers and likes only; Poll every 15 s (backup): ~480 / hour while the Stats tab is open".
