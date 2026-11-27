@@ -402,6 +402,35 @@ def _build_signature_headers(timestamp, aid="8311", params=None, x_ss_stub=None)
     )
 
 
+# Spec 002 D1-D3: experimental reuse of the PC heartbeat signature (each signing is one RapidAPI request).
+_HEARTBEAT_SIGNATURE_CACHE = {}  # key -> (created_monotonic, headers); holds only the latest signature
+_HEARTBEAT_SIGNATURE_LOCK = threading.Lock()
+
+
+def _heartbeat_signature_headers(aid, params, x_ss_stub, reuse_seconds):
+    if reuse_seconds <= 0 or _param_value(params, 'device_platform') == 'android':
+        return _build_signature_headers(get_synced_unix_seconds(), aid, params=params, x_ss_stub=x_ss_stub)
+    # The stub hashes the body (status/room/stream), so a status change never reuses an old signature.
+    key = (aid, urlencode(sorted(params.items())), x_ss_stub)
+    now = time.monotonic()
+    with _HEARTBEAT_SIGNATURE_LOCK:
+        cached = _HEARTBEAT_SIGNATURE_CACHE.get(key)
+    if cached and now - cached[0] < reuse_seconds:
+        print(f"heartbeat signature reused age={int(now - cached[0])}s")  # never log header values
+        return dict(cached[1])
+    headers = _build_signature_headers(get_synced_unix_seconds(), aid, params=params, x_ss_stub=x_ss_stub)
+    with _HEARTBEAT_SIGNATURE_LOCK:
+        _HEARTBEAT_SIGNATURE_CACHE.clear()
+        _HEARTBEAT_SIGNATURE_CACHE[key] = (now, dict(headers))
+    return headers
+
+
+def invalidate_heartbeat_signature():
+    """Drop every cached heartbeat signature (called after any heartbeat error)."""
+    with _HEARTBEAT_SIGNATURE_LOCK:
+        _HEARTBEAT_SIGNATURE_CACHE.clear()
+
+
 def _encode_form_body(data):
     if data is None:
         return b""
@@ -1371,6 +1400,7 @@ class Stream:
         room_id="",
         stream_id="",
         repeat=1,
+        signature_reuse_seconds=0,
     ):
         self._apply_live_studio_headers()
         self._ensure_region_context(priority_region, device_id=device_id, install_id=install_id)
@@ -1399,12 +1429,7 @@ class Stream:
                 "pragma": "no-cache",
                 "cache-control": "no-cache",
                 "x-ss-stub": x_ss_stub,
-                **_build_signature_headers(
-                    get_synced_unix_seconds(),
-                    params["aid"],
-                    params=params,
-                    x_ss_stub=x_ss_stub,
-                ),
+                **_heartbeat_signature_headers(params["aid"], params, x_ss_stub, signature_reuse_seconds),
             }
             request_headers.update(self._store_region_headers())
 
@@ -1441,16 +1466,22 @@ class Stream:
 
         return streamInfo
 
-    def anchorHeartbeat(self, status, device_id="", install_id="", priority_region="", room_id="", stream_id="", action="Anchor heartbeat"):
-        streamInfo = self._pingAnchorStatus(
-            status,
-            device_id=device_id,
-            install_id=install_id,
-            priority_region=priority_region,
-            room_id=room_id,
-            stream_id=stream_id,
-        )
-        _raise_for_webcast_error(streamInfo, action)
+    def anchorHeartbeat(self, status, device_id="", install_id="", priority_region="", room_id="", stream_id="",
+                        action="Anchor heartbeat", signature_reuse_seconds=0):
+        try:
+            streamInfo = self._pingAnchorStatus(
+                status,
+                device_id=device_id,
+                install_id=install_id,
+                priority_region=priority_region,
+                room_id=room_id,
+                stream_id=stream_id,
+                signature_reuse_seconds=signature_reuse_seconds,
+            )
+            _raise_for_webcast_error(streamInfo, action)
+        except Exception:
+            invalidate_heartbeat_signature()  # a rejected signature must not be reused
+            raise
         return streamInfo
 
     def prepareStream(self, device_id="", install_id="", priority_region="", room_id="", stream_id=""):
@@ -7514,6 +7545,7 @@ def _agent_deps():
         is_packaged_app=_is_packaged_app, mask_stream_url=_mask_stream_url, safe_log_tail=_safe_log_tail,
         read_proxy_error=read_proxy_error, is_already_ended_error=_is_already_ended_error,
         is_room_is_living_payload=_is_room_is_living_payload,
+        invalidate_heartbeat_signature=invalidate_heartbeat_signature,
         rapidapi_key=lambda: str(read_signer_config().get('rapidapi_key') or '').strip(),
         anchor=SimpleNamespace(DEFAULT=ANCHOR_STATUS_DEFAULT, PREPARE=ANCHOR_STATUS_PREPARE,
                                LIVING=ANCHOR_STATUS_LIVING, PAUSE=ANCHOR_STATUS_PAUSE, FINISH=ANCHOR_STATUS_FINISH),

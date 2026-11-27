@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer
 
-from Libs.accounts import AccountLock, AccountStore, default_lock_dir
+from Libs.accounts import AccountLock, AccountStore, default_lock_dir, heartbeat_signature_reuse_seconds
 from Libs.agent_protocol import PROTOCOL_VERSION, JsonLineServer, agent_server_name, hold_running_mutex
 from Libs.app_paths import config_path, data_dir_available, user_data_dir
 from Libs.client_profiles import device_records, mobile_record_defaults, normalize_device_type
@@ -55,6 +55,7 @@ class AgentDeps:
     anchor: Any                              # DEFAULT / PREPARE / LIVING / PAUSE / FINISH
     proxy: Any                               # DEFAULT_PORT, APP_NAME, STREAM_KEY, LISTEN_TIMEOUT_SECONDS, LOG_NAME, PORTRAIT_*
     app_version: str = ""
+    invalidate_heartbeat_signature: Callable[[], None] = lambda: None
 
 
 @dataclass
@@ -213,7 +214,9 @@ class StreamAgent(QObject):
             record = mobile_record_defaults(record)
         return SimpleNamespace(account=account, cookies_path=cookies_path, device_type=device_type, record=record,
                                pc_profile=records.get("pc"), device_id=str(record.get("device_id") or ""),
-                               install_id=str(record.get("install_id") or ""))
+                               install_id=str(record.get("install_id") or ""),
+                               signature_reuse_seconds=heartbeat_signature_reuse_seconds(  # spec 002: PC only
+                                   profile.get("heartbeat_signature_reuse_seconds")) if device_type == "pc" else 0)
 
     def cmd_start(self, args, reply):
         if self.state in ("starting", "live", "paused"):
@@ -236,6 +239,8 @@ class StreamAgent(QObject):
         self._violation_ids = set()
         self._set_state("starting")
         self._log("start requested: room %s dual=%s", fields["room_id"], fields["dual_layout"])
+        reuse = ctx.signature_reuse_seconds
+        self._log("heartbeat signature reuse: %s", f"{reuse}s" if reuse else "off")
         spec = SimpleNamespace(ctx=ctx, **fields)
 
         def done(proxies):
@@ -374,7 +379,8 @@ class StreamAgent(QObject):
 
         def worker():
             with self._new_stream(ctx, session) as stream:
-                return stream.anchorHeartbeat(status, action="Anchor heartbeat", **kwargs)
+                return stream.anchorHeartbeat(status, action="Anchor heartbeat",
+                                              signature_reuse_seconds=ctx.signature_reuse_seconds, **kwargs)
 
         self._bg(worker, lambda payload: self._on_heartbeat(generation, status, payload, None),
                  lambda error: self._on_heartbeat(generation, status, None, error))
@@ -391,6 +397,7 @@ class StreamAgent(QObject):
                     and self.deps.is_room_is_living_payload(payload)):
                 self._ping_status = anchor.LIVING
             return
+        self.deps.invalidate_heartbeat_signature()  # also covers errors raised outside anchorHeartbeat
         self._log("heartbeat failed: %s", error)
         if self.deps.is_already_ended_error(error):
             self._heartbeat_errors += 1

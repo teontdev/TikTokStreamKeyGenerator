@@ -83,6 +83,47 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(sign.call_args.kwargs['params']['priority_region'], 'tn')
         self.assertEqual(request['headers']['x-ss-stub'], hashlib.md5(request['data']).hexdigest())
 
+    def test_heartbeat_signature_reuse_is_opt_in_and_invalidated(self):  # spec 002 D1-D3
+        stream = self.stream()
+        self.discover(stream)
+        gui.invalidate_heartbeat_signature()
+        self.addCleanup(gui.invalidate_heartbeat_signature)
+        clock = [gui.time.monotonic()]
+        counter = iter(range(100))
+
+        def beat(status='2', reuse=30, response=None):
+            with patch.object(stream, '_request_json_with_webcast_fallback',
+                              return_value=response or {'status_code': 0}) as post:
+                stream.anchorHeartbeat(status, device_id='111', install_id='222', room_id='123', stream_id='456',
+                                       signature_reuse_seconds=reuse)
+            return post.call_args.kwargs['headers']
+
+        with patch.object(stream, 'getServerUrl', return_value='https://webcast.test/'), \
+                patch.object(gui, '_build_signature_headers',
+                             side_effect=lambda *a, **k: {'x-khronos': str(next(counter))}) as sign, \
+                patch.object(gui.time, 'monotonic', side_effect=lambda: clock[0]):
+            for _ in range(3):
+                beat(reuse=0)
+            self.assertEqual(sign.call_count, 3)  # off: every heartbeat signs
+            first = beat()
+            clock[0] += 29
+            self.assertEqual(beat(), first)  # whole header set reused, original x-khronos included
+            self.assertEqual(sign.call_count, 4)
+            clock[0] += 2
+            beat()
+            self.assertEqual(sign.call_count, 5)  # older than 30 s
+            beat(status='3')
+            self.assertEqual(sign.call_count, 6)  # status change -> new body stub -> new signature
+            with self.assertRaises(gui.WebcastError):
+                beat(status='3', response={'status_code': 4003110, 'data': {'message': 'fixture'}})
+            self.assertEqual(sign.call_count, 6)
+            beat(status='3')
+            self.assertEqual(sign.call_count, 7)  # the error dropped the cached signature
+            android = {'aid': '1233', 'device_platform': 'android'}
+            gui._heartbeat_signature_headers('1233', android, 'stub', 60)
+            gui._heartbeat_signature_headers('1233', android, 'stub', 60)
+            self.assertEqual(sign.call_count, 9)  # Android is never cached
+
     def test_account_refresh_discovers_environment_before_create_info(self):
         stream = self.stream()
         seen = []

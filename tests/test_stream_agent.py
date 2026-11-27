@@ -62,8 +62,9 @@ class FakeStream:
     def __exit__(self, *exc):
         return False
 
-    def anchorHeartbeat(self, status, action='', **kwargs):
+    def anchorHeartbeat(self, status, action='', signature_reuse_seconds=None, **kwargs):
         FakeStream.calls.append(('heartbeat', status))
+        FakeStream.reuse.append(signature_reuse_seconds)
         if FakeStream.heartbeat_error:
             raise RuntimeError(FakeStream.heartbeat_error)
         return {'living': False}
@@ -112,6 +113,7 @@ class AgentTests(unittest.TestCase):
         self.store.save_profile(self.account['id'], {'device_type': 'pc', 'devices': {'pc': {
             'device_id': '111', 'install_id': '222'}}})
         FakeStream.calls, FakeStream.heartbeat_error, FakeStream.end_error, FakeStream.violations = [], None, None, {}
+        FakeStream.reuse, self.invalidated = [], []
         self.preferred = []
         self.server = FakeServer()
         self.exited = []
@@ -141,7 +143,7 @@ class AgentTests(unittest.TestCase):
             proxy=SimpleNamespace(DEFAULT_PORT=19350, APP_NAME='live', STREAM_KEY='obs', LISTEN_TIMEOUT_SECONDS=120,
                                   LOG_NAME='ffmpeg_proxy.log', PORTRAIT_DEFAULT_PORT=19351, PORTRAIT_APP_NAME='live',
                                   PORTRAIT_STREAM_KEY='portrait', PORTRAIT_LOG_NAME='ffmpeg_proxy_portrait.log'),
-            app_version='1.2.3')
+            app_version='1.2.3', invalidate_heartbeat_signature=lambda: self.invalidated.append(True))
 
     def fake_launch(self, spec, ffmpeg_path, role, port, target, resolution, app_name, stream_key, *rest):
         return sa._Proxy(role, FakeProcess(), None, '', '', '', port, app_name, stream_key)
@@ -190,6 +192,27 @@ class AgentTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.agent._timers['safety'].interval(), 60_000)
         self.assertTrue(self.agent._timers['safety'].isActive())
+
+    def test_heartbeat_passes_profile_signature_reuse_and_invalidates_on_error(self):  # spec 002 D2/D3
+        self.start()
+        self.assertEqual(FakeStream.reuse, [0])  # missing key -> off
+        self.request('end')
+        profile = self.store.load_profile(self.account['id'])
+        for value, expected in ((30, 30), (45, 0)):
+            self.store.save_profile(self.account['id'], {**profile, 'heartbeat_signature_reuse_seconds': value})
+            FakeStream.reuse = []
+            self.start()
+            self.assertEqual(FakeStream.reuse, [expected])
+            self.request('end')
+        self.store.save_profile(self.account['id'], {**profile, 'device_type': 'mobile',
+                                                     'heartbeat_signature_reuse_seconds': 60})
+        self.assertEqual(self.agent._load_context().signature_reuse_seconds, 0)  # PC only
+        self.store.save_profile(self.account['id'], {**profile, 'heartbeat_signature_reuse_seconds': 30})
+        self.start()
+        self.assertEqual(self.invalidated, [])
+        FakeStream.heartbeat_error = 'boom'
+        self.agent._send_heartbeat()
+        self.assertEqual(self.invalidated, [True])
 
     def test_dual_layout_uses_two_consecutive_ports(self):
         result, error = self.start(dual_layout=True, multi_stream_url=SECOND_URL)

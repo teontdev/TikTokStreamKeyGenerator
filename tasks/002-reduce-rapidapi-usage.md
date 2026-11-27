@@ -42,7 +42,8 @@ Memory áp dụng: `BUG-001` (không log exception/URL/header có chứa secret;
   - Test: profile round-trip giữ key; giá trị lạ (vd. 45, "abc") đọc ra Off.
   - Verification: `run_tests.py test_accounts test_account_binding test_client_modes`
 
-- [ ] **T4 — Dùng lại chữ ký heartbeat (thử nghiệm)** (spec 3.3 bước 2–5, 7) · Depends: T3
+- [x] **T4 — Dùng lại chữ ký heartbeat (thử nghiệm)** (spec 3.3 bước 2–5, 7) · Depends: T3
+  - Kết quả: cache chỉ giữ chữ ký mới nhất; Android bỏ qua (2 lớp: hàm + agent đặt 0 khi không phải PC); `AgentDeps.invalidate_heartbeat_signature` (mặc định no-op). Test đặt trong `test_region_context` (cache) và `test_stream_agent` (agent), không tạo file mới. Verification + full suite pass. Reviewer (Opus): APPROVE, không finding. Không áp gợi ý giảm log: spec yêu cầu log mỗi lần hit (~600 dòng/giờ khi 30 s) để Sir đo.
   - Chỉ sửa: `TiktokStreamKeyGenerator.py`, `Libs/stream_agent.py`, `tests/test_stream_agent.py`, `tests/test_region_context.py` (hoặc file test mới `tests/test_heartbeat_signature.py`)
   - Cache module-level + lock: `heartbeat_signature_reuse_seconds()`, `_heartbeat_signature_headers()`, `invalidate_heartbeat_signature()` theo spec 3.3 bước 2. Trả nguyên bộ header (kể cả `x-khronos` gốc).
   - `_pingAnchorStatus(signature_reuse_seconds=0)` và `anchorHeartbeat(signature_reuse_seconds=0)`; lỗi trong `anchorHeartbeat` → invalidate rồi ném lại. Caller khác giữ 0.
