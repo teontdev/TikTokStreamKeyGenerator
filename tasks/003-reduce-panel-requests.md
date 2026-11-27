@@ -40,7 +40,12 @@ Memory áp dụng: `BUG-002` (hoãn lời gọi trên cửa sổ bằng `single_
   - Verification: `run_tests.py test_gui_responsiveness test_panel_agent test_live_chat test_region_context`
   - Review: `reviewer` Sonnet (diff cơ học, chỉ GUI).
 
-- [ ] **T2 — Cache thông tin account và chi tiết vi phạm khi đổi account** (spec D8–D11, mục 9) · Depends: T1 (cùng file và cùng test file; làm sau để tránh xung đột)
+- [x] **T2 — Cache thông tin account và chi tiết vi phạm khi đổi account** (spec D8–D11, mục 9) · Depends: T1 (cùng file và cùng test file; làm sau để tránh xung đột)
+  - Kết quả: `ACCOUNT_INFO_CACHE_SECONDS = 600`, `_account_info_cache` / `_safety_cache`, `_apply_safety_details(alert=)`, `_restore_cached_safety`; test đặt ở `test_account_binding`. Verification pass. Reviewer (Sonnet) 2 Important đã sửa:
+    - Rời account đang live xoá mất phần vi phạm vừa khôi phục và tải lại. Đã sửa: khôi phục sau `apply_agent_snapshot`, và lần tải hoãn được kiểm lại bằng `_safety_fetch_due()` lúc chạy.
+    - Vào account đang live thì hiện trạng thái cache thay vì của agent. Đã sửa: gọi `_show_agent_safety()` sau khi khôi phục.
+  - Thêm (theo câu hỏi của reviewer): khi account đổi trạng thái agent, xoá luôn cache vi phạm. Re-review: APPROVE.
+  - Còn tồn (chấp nhận): response account info đang bay có thể ghi lại cache sau khi entry vừa bị xoá vì agent đổi trạng thái (xác suất thấp).
   - Chỉ sửa: `TiktokStreamKeyGenerator.py`, `tests/test_gui_responsiveness.py` (hoặc `tests/test_account_binding.py` nếu test đổi account đang nằm ở đó; grep `switch_account` trong `tests/`)
   - Làm đúng các bước 1–9 ở spec mục 9.
   - Test viết trước và phải fail trước khi sửa code. Patch `Stream`/`getAccountInfo` hoặc `refresh_account_info` để đếm số lần gọi; patch `time.monotonic` để giả lập thời gian.

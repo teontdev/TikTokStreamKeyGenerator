@@ -211,6 +211,7 @@ ROOM_HAS_FINISHED_CODES = {"30003", "30003001"}
 ROOM_IS_LIVING_CODE = "4003150"
 PERCEPTION_VIOLATION_SCENES = (7, 10, 16)
 ACCOUNT_INFO_TIMEOUT_MS = 60000
+ACCOUNT_INFO_CACHE_SECONDS = 600  # spec 003 D11: switching back within this reuses the last account info
 LOCAL_PROXY_DEFAULT_PORT = 19350
 LOCAL_PROXY_APP_NAME = "live"
 LOCAL_PROXY_STREAM_KEY = "obs"
@@ -3343,6 +3344,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.active_violation_ids = set()
         self.last_active_violation_count = 0
         self._safety_fetched_at = None  # monotonic time of the last violation fetch shown in the panel
+        self._account_info_cache = {}  # (account_id, device_type, cookies_path) -> (monotonic, info); spec 003 D8
+        self._safety_cache = {}  # account_id -> (monotonic, safety); spec 003 D10
         self.account_store = AccountStore(os.path.dirname(CONFIG_PATH))
         self.account_store.ensure_migrated(CONFIG_PATH, DEFAULT_COOKIES_PATH)
         self.agent_hub = AgentHub(self.account_store, default_lock_dir(), parent=self)
@@ -4931,14 +4934,15 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return
         # QTimer.start() waits a full interval and refocus restarts it, so fetch now when the
         # panel has no details (account switch, stream end, startup) or the idle ones are stale.
-        # Live: load the details once, only when a tab that shows them is open (spec 003 D4).
+        # Re-checked when it fires: an account switch may restore cached details meanwhile (spec 003 D10).
+        if self._safety_fetch_due():
+            single_shot(self, 0, lambda: self._safety_fetch_due() and self.refresh_audience_safety(force=self.is_live))
+
+    def _safety_fetch_due(self):
         last = self._safety_fetched_at
-        if self.is_live:
-            due = last is None and (self._workspace_view_shown("audience") or self._workspace_view_shown("safety"))
-        else:
-            due = last is None or time.monotonic() - last >= IDLE_VIOLATION_POLL_MS / 1000
-        if due:
-            single_shot(self, 0, lambda: self.refresh_audience_safety(force=self.is_live))
+        if self.is_live:  # load the details once, only when a tab that shows them is open (spec 003 D4)
+            return last is None and (self._workspace_view_shown("audience") or self._workspace_view_shown("safety"))
+        return last is None or time.monotonic() - last >= IDLE_VIOLATION_POLL_MS / 1000
 
     def _audience_entry_user(self, entry):
         if not isinstance(entry, dict):
@@ -5351,7 +5355,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return
         safety = result["safety"]
         self._safety_fetched_at = time.monotonic()
+        self._safety_cache[self.account_id] = (self._safety_fetched_at, safety)
+        self._apply_safety_details(safety)
 
+    def _apply_safety_details(self, safety, *, alert=True):
         status_text = str(safety.get("status") or "OK")
         self.community_status_output.setText(self._format_community_status(safety))
         self.ban_status_output.setText(self._format_ban_status(safety))
@@ -5360,10 +5367,11 @@ class StreamKeyGeneratorWindow(AccentWindow):
         active_ids = set(safety.get("active_violation_ids") or [])
         new_ids = active_ids - self.active_violation_ids
         active_count = safety.get("active_violation_count", 0) or 0
-        if new_ids:
+        # alert=False: restored from cache (spec 003 D10), the user already saw these.
+        if alert and new_ids:
             first_summary = active_summaries[0] if active_summaries else "A new LIVE violation was detected."
             self.new_violation_detected.emit(first_summary)
-        elif active_count > 0 and self.last_active_violation_count == 0:
+        elif alert and active_count > 0 and self.last_active_violation_count == 0:
             self.flash_taskbar()
         self.active_violation_ids = active_ids
         self.last_active_violation_count = active_count
@@ -5789,6 +5797,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
     def reload_current_account(self, cookies_updated=()):
         """Manage accounts may have renamed the selected account or replaced its cookies: re-read them."""
+        for account_id in cookies_updated:
+            self._forget_account_info(account_id)
         try:
             fresh = self.account_store.get(self.account_id)
         except AccountStoreError:
@@ -5851,10 +5861,19 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.load_config()
         self._update_window_title()
         self.apply_agent_snapshot(self.agent_hub.snapshot(self.account_id))
+        # After the snapshot: leaving a live account clears the safety fields, which would wipe a restore.
+        self._restore_cached_safety()
+        if self.is_live:
+            self._show_agent_safety()  # the agent's current count wins over the cached status line
         self.check_cookies()
         self.sync_chat()
         self.ensure_device_identifiers()
-        self.refresh_account_info(show_errors=False)
+        cached_at, cached_info = self._account_info_cache.get(self._account_info_cache_key(), (None, None))
+        if cached_at is not None and time.monotonic() - cached_at < ACCOUNT_INFO_CACHE_SECONDS:
+            print(f"account info from cache age={int(time.monotonic() - cached_at)}s")
+            self.apply_account_info(cached_info)
+        else:
+            self.refresh_account_info(show_errors=False)
         self.refresh_account_list()
         return True
 
@@ -6356,6 +6375,8 @@ class StreamKeyGeneratorWindow(AccentWindow):
 
     def on_agent_state_changed(self, account_id, snapshot):
         self._agent_safety.pop(account_id, None)  # a fresh snapshot carries the current count
+        self._forget_account_info(account_id)  # going live / ending changes eligibility (spec 003 D9)
+        self._safety_cache.pop(account_id, None)  # and makes pre-change violation details misleading
         if snapshot:
             self._lost_accounts.discard(account_id)
         if account_id == self.account_id:
@@ -6417,6 +6438,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.handle_account_info_error('Account information returned an invalid response.'
                                            if self._account_refresh_show_errors else '')
             return
+        self._account_info_cache[self._account_info_cache_key()] = (time.monotonic(), info)
         self.apply_account_info(info)
 
     def on_account_info_failed(self, response):
@@ -6573,8 +6595,24 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.refresh_account_button.setEnabled(True)
         self.refresh_account_button.setText("Refresh Account Info")
         self.update_stream_controls()
+        self._account_info_cache.pop(self._account_info_cache_key(), None)
         if message:
             self.show_error(message)
+
+    def _account_info_cache_key(self):
+        return self.account_id, self.device_type, self.get_cookies_path()
+
+    def _forget_account_info(self, account_id):
+        for key in [key for key in self._account_info_cache if key[0] == account_id]:
+            del self._account_info_cache[key]
+
+    def _restore_cached_safety(self):
+        """Spec 003 D10: show this account's recent violation details again instead of re-fetching."""
+        fetched_at, safety = self._safety_cache.get(self.account_id, (None, None))
+        if fetched_at is None or time.monotonic() - fetched_at >= IDLE_VIOLATION_POLL_MS / 1000:
+            return
+        self._apply_safety_details(safety, alert=False)
+        self._safety_fetched_at = fetched_at
 
     def save_config(self, show_message=True):
         game_id = self.get_selected_game_id() if self.topic_combo.currentText() == "Gaming" else ""

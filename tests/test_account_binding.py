@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PySide6.QtTest import QTest
+
 from tests import test_client_modes as base
 from tests.gui_helpers import AgentStub
 
@@ -129,6 +131,103 @@ class AccountBindingTests(unittest.TestCase):
             w.apply_audience_safety(stale)
         alert.emit.assert_not_called()
         self.assertEqual(w.active_violation_ids, set())
+
+    def switch_counting_info(self, window, account_id, info):
+        """Switch with the real refresh_account_info decision, answering any fetch with `info`."""
+        def answered_fetch(**_):
+            window.account_info_in_flight = True  # what the real refresh sets before its worker answers
+            window.on_account_info_loaded((window._account_request_id, info))
+        with patch.object(window, 'check_cookies'), patch.object(window, 'ensure_device_identifiers'), \
+             patch.object(window, 'get_cookie_file_status', return_value=(True, 'ok')), \
+             patch.object(window, 'refresh_account_info', side_effect=answered_fetch) as fetch:
+            self.assertTrue(window.switch_account(account_id))
+        return fetch.call_count
+
+    def test_switching_back_reuses_recent_account_info(self):  # spec 003 D8/D9/D11
+        w = self.window()
+        first_id, second = w.account_id, w.account_store.create(label='Second')
+        info_a = {'account': {'username': 'alice', 'user_id_str': '1'}, 'status': 'Ready', 'can_go_live': True}
+        info_b = {'account': {'username': 'bob', 'user_id_str': '2'}, 'status': 'Restricted'}
+        clock = [1000.0]
+        with patch.object(gui.time, 'monotonic', side_effect=lambda: clock[0]):
+            w.account_info_in_flight = True
+            w.on_account_info_loaded((w._account_request_id, info_a))  # first account loaded once
+            self.assertEqual(self.switch_counting_info(w, second['id'], info_b), 1)
+            self.assertEqual(self.switch_counting_info(w, first_id, info_a), 0)  # from cache
+            self.assertEqual((w.account_username.text(), w.account_status.text()), ('alice', 'Ready'))
+            self.assertTrue(w.account_can_go_live)
+            clock[0] += 601
+            self.assertEqual(self.switch_counting_info(w, second['id'], info_b), 1)  # expired
+            w.on_agent_state_changed(first_id, {})  # went live / ended: eligibility may have changed
+            self.assertEqual(self.switch_counting_info(w, first_id, info_a), 1)
+            w.handle_account_info_error('')  # a failed load forgets the entry
+            self.assertEqual(self.switch_counting_info(w, second['id'], info_b), 0)
+            self.assertEqual(self.switch_counting_info(w, first_id, info_a), 1)
+            w.device_type_combo.setCurrentIndex(1)  # other client mode: separate entry
+            with patch.object(w, 'refresh_account_info'):
+                self.switch(w, second['id'])
+            self.assertEqual(self.switch_counting_info(w, first_id, info_a), 1)
+            w.reload_current_account(cookies_updated=(second['id'],))  # cookies replaced in Manage accounts
+            self.assertEqual(self.switch_counting_info(w, second['id'], info_b), 1)
+
+    def test_switching_back_restores_recent_violation_details_without_alerting(self):  # spec 003 D10
+        w = self.window()
+        first_id, second = w.account_id, w.account_store.create()
+        safety = {'status': 'Warning', 'active_violation_ids': ['v1'], 'active_violation_count': 1,
+                  'active_violation_summaries': ['Fixture violation']}
+        clock = [1000.0]
+        w.app_in_focus = True
+        with patch.object(gui.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(w, 'get_cookie_file_status', return_value=(True, 'ok')), \
+             patch.object(w, 'refresh_audience_safety') as fetch, \
+             patch.object(w, 'new_violation_detected') as alert:
+            w.apply_audience_safety({'audience': {}, 'safety': safety, 'account_id': first_id})
+            alert.emit.assert_called_once()
+            self.switch(w, second['id'])
+            self.assertIsNone(w._safety_fetched_at)
+            clock[0] += 120
+            QTest.qWait(30)
+            fetch.reset_mock()
+            self.switch(w, first_id)
+            QTest.qWait(30)  # a scheduled immediate check would fire here
+            self.assertEqual(w._safety_fetched_at, 1000.0)
+            self.assertEqual(w.active_violation_ids, {'v1'})
+            self.assertEqual(w.violation_status_output.text(), 'Warning')
+            alert.emit.assert_called_once()  # no second popup for details already seen
+            fetch.assert_not_called()
+            self.switch(w, second['id'])
+            clock[0] += 300  # older than the idle check interval: not restored
+            self.switch(w, first_id)
+            self.assertIsNone(w._safety_fetched_at)
+            self.assertEqual(w.active_violation_ids, set())
+
+    def test_violation_restore_survives_leaving_a_live_account_and_live_target_shows_agent_status(self):
+        w = self.window()
+        first_id, second = w.account_id, w.account_store.create()
+        agent = AgentStub(w)
+        w.apply_agent_snapshot(agent.set_state('live'))  # the first account streams in its agent
+        clock = [1000.0]
+        w.app_in_focus = True
+        with patch.object(gui.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(w, 'get_cookie_file_status', return_value=(True, 'ok')), \
+             patch.object(w, 'refresh_audience_safety') as fetch:
+            w.apply_audience_safety({'audience': {}, 'safety': {'status': 'OK', 'active_violation_count': 0},
+                                     'account_id': first_id})
+            w.on_agent_event(first_id, 'safety', {'status': 'Warning', 'active_violation_count': 2})
+            self.switch(w, second['id'])
+            w.apply_audience_safety({'audience': {}, 'safety': {'status': 'Idle check', 'active_violation_ids': ['v2'],
+                                                                'active_violation_count': 1}, 'account_id': second['id']})
+            self.switch(w, first_id)
+            self.assertTrue(w.is_live)
+            self.assertIn('Warning (2 active)', w.violation_status_output.text())  # agent wins over the cache
+            QTest.qWait(30)
+            fetch.reset_mock()
+            self.switch(w, second['id'])  # leaving the live account must not wipe the restore
+            QTest.qWait(30)
+            self.assertFalse(w.is_live)
+            self.assertEqual(w.violation_status_output.text(), 'Idle check')
+            self.assertEqual(w._safety_fetched_at, 1000.0)
+            fetch.assert_not_called()
 
     def test_new_account_does_not_inherit_game_from_config(self):
         self.config['game_tag_id'] = '77'
