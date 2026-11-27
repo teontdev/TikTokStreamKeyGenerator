@@ -186,6 +186,11 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((result['device_id'], result['install_id']), ('111', '222'))
         self.assertIn('state', self.server.names())
 
+    def test_violation_monitor_polls_every_minute(self):  # spec 002 D5: halves RapidAPI calls
+        self.start()
+        self.assertEqual(self.agent._timers['safety'].interval(), 60_000)
+        self.assertTrue(self.agent._timers['safety'].isActive())
+
     def test_dual_layout_uses_two_consecutive_ports(self):
         result, error = self.start(dual_layout=True, multi_stream_url=SECOND_URL)
         self.assertIsNone(error)

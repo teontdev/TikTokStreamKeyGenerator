@@ -85,7 +85,7 @@ class StreamAgent(QObject):
     LINGER_EXIT_MS = 30 * 60_000
     HEARTBEAT_MS = 5_000
     HEALTH_MS = 3_000
-    SAFETY_MS = 30_000
+    SAFETY_MS = 60_000  # spec 002 D5: each poll costs 2-4 RapidAPI requests
     LISTENER_TIMEOUT_SECONDS = 25
 
     def __init__(self, account_id, store, deps, server, on_exit=None, parent=None):
