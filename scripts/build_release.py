@@ -51,6 +51,10 @@ def nuitka_command(version, build_type, system=None):
             '--nofollow-import-to=DevTools,tests,pytest',
             '--include-data-files=assets/app-icon.ico=assets/app-icon.ico',
             '--include-data-files=assets/app-icon.png=assets/app-icon.png']
+    if (ROOT / '_telegram_secret.py').exists():
+        args.append('--include-module=_telegram_secret')
+    else:
+        print('Warning: _telegram_secret.py is missing; this build will have no Telegram alerts.')
     if system == 'Windows':
         args += ['--clang', '--windows-icon-from-ico=assets/app-icon.ico',
                  '--company-name=Loukious', '--product-name=TikTok Stream Key Generator',

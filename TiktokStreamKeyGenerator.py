@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QGroupBox,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -78,6 +79,7 @@ truststore.inject_into_ssl()
 from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_macos_app_bundle, app_home_dir
 from Libs.accounts import (AccountLock, AccountStore, AccountStoreError, default_lock_dir, load_cookie_entries,
                            normalize_cookie_payload)
+from Libs import telegram_notify
 from Libs.agent_client import AgentHub
 from Libs.agent_protocol import JsonLineServer, hold_running_mutex, panel_server_name, send_once
 from Libs.fluent_ui import (
@@ -4215,11 +4217,14 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.allow_comments_checkbox.toggled.connect(self._sync_comment_preferences)
         self.star_comments_combo.currentIndexChanged.connect(self.update_stream_options_summary)
         self._sync_comment_preferences()
+        self._build_notifications_page()
         self.settings_pages = {'account': self.account_panel, 'stream': self.stream_options_panel,
-                               'comments': self.comment_preferences_panel}
+                               'comments': self.comment_preferences_panel,
+                               'notifications': self.notifications_panel}
         for key, title, page in (('account', 'Account', self.account_panel),
                                  ('stream', 'Stream', self.stream_options_panel),
-                                 ('comments', 'Comments', self.comment_preferences_panel)):
+                                 ('comments', 'Comments', self.comment_preferences_panel),
+                                 ('notifications', 'Notifications', self.notifications_panel)):
             page.setObjectName(key)
             self.settings_stack.addWidget(page)
             navigation.addItem(key, title)
@@ -4237,6 +4242,86 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.settings_dialog.finished.connect(self._save_workspace_settings)
         self.save_config_button.clicked.connect(lambda: self.save_config())
         style_controls(self.settings_dialog)
+
+    def _build_notifications_page(self):
+        """Telegram alerts (spec 001 3.8). The agents send them; this page only stores the chat and sends a test."""
+        self.notifications_panel, layout = section('Telegram alerts')
+        note = CaptionLabel('Get a Telegram message when an account gets a new violation, is restricted, '
+                            'or TikTok ends its LIVE. One chat receives the alerts of every account.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.telegram_enabled_checkbox = QCheckBox('Send Telegram alerts')
+        self.telegram_chat_id_edit = QLineEdit()
+        self.telegram_chat_id_edit.setPlaceholderText('Chat ID')
+        self.telegram_chat_id_edit.setAccessibleName('Telegram chat ID')
+        self.telegram_detect_button = QPushButton('Detect chat ID')
+        self.telegram_test_button = QPushButton('Send test message')
+        self.telegram_status_label = CaptionLabel('')
+        self.telegram_status_label.setWordWrap(True)
+        self.telegram_status_label.setTextFormat(Qt.PlainText)  # chat names come from Telegram users
+        layout.addWidget(self.telegram_enabled_checkbox)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('Chat ID:'))
+        row.addWidget(self.telegram_chat_id_edit, 1)
+        layout.addLayout(row)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.telegram_detect_button)
+        buttons.addWidget(self.telegram_test_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        layout.addWidget(CaptionLabel('To find the chat ID: send any message to the bot, then press Detect chat ID.'))
+        layout.addWidget(self.telegram_status_label)
+        layout.addStretch(1)
+        self.telegram_detect_button.clicked.connect(self.detect_telegram_chat)
+        self.telegram_test_button.clicked.connect(self.send_telegram_test)
+        if not telegram_notify.is_configured():
+            for control in (self.telegram_enabled_checkbox, self.telegram_chat_id_edit,
+                            self.telegram_detect_button, self.telegram_test_button):
+                control.setEnabled(False)
+            self.telegram_status_label.setText('This build has no Telegram bot token.')
+
+    def _run_telegram_task(self, work, success):
+        """Run a Telegram call off the UI thread; errors are TelegramError texts that never hold the token."""
+        buttons = (self.telegram_detect_button, self.telegram_test_button)
+        for button in buttons:
+            button.setEnabled(False)
+        self.telegram_status_label.setText('Contacting Telegram…')
+
+        def done(callback, value):
+            for button in buttons:
+                button.setEnabled(True)
+            callback(value)
+
+        def failed(error):
+            text = str(error) if isinstance(error, telegram_notify.TelegramError) else type(error).__name__
+            self.telegram_status_label.setText(f'Telegram error: {text}')
+        BackgroundTask(self, Work(work), lambda value: done(success, value),
+                       lambda error: done(failed, error)).start()
+
+    def detect_telegram_chat(self):
+        def found(chats):
+            if not chats:
+                self.telegram_status_label.setText('No messages found. Send a message to the bot first, then try again.')
+                return
+            # Always ask: anyone can message the bot, so a lone chat is not necessarily Sir's.
+            names = [f'{name} ({chat_id})' for chat_id, name in chats]
+            choice, accepted = QInputDialog.getItem(self.settings_dialog, 'Detect chat ID', 'Choose the chat:', names, 0, False)
+            if not accepted:
+                self.telegram_status_label.setText('')
+                return
+            index = names.index(choice)
+            self.telegram_chat_id_edit.setText(chats[index][0])
+            self.telegram_status_label.setText(f'Chat ID set to {chats[index][0]} ({chats[index][1]}).')
+        self._run_telegram_task(telegram_notify.fetch_recent_chats, found)
+
+    def send_telegram_test(self):
+        chat_id = self.telegram_chat_id_edit.text().strip()
+        if not chat_id:
+            self.telegram_status_label.setText('Enter a chat ID first.')
+            return
+        text = f'✅ Test message from TikTok Stream Key Generator — {telegram_notify.hostname()}'
+        self._run_telegram_task(lambda: telegram_notify.send_message(chat_id, text),
+                                lambda _: self.telegram_status_label.setText('Test message sent.'))
 
     def open_settings(self, page='stream'):
         self.settings_navigation.setCurrentItem(page if page in self.settings_pages else 'stream')
@@ -6410,6 +6495,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
             },
         }
 
+        if hasattr(self, "telegram_chat_id_edit"):
+            global_settings["telegram_enabled"] = self.telegram_enabled_checkbox.isChecked()
+            global_settings["telegram_chat_id"] = self.telegram_chat_id_edit.text().strip()
+
         # Per-account settings go to the account profile; config.json keeps only global
         # settings and is re-read from disk so unknown keys are never dropped. Writes are
         # atomic because the SEI proxy child reads these files on every signing call.
@@ -6462,6 +6551,9 @@ class StreamKeyGeneratorWindow(AccentWindow):
             self.rapidapi_key_edit.setText(self.rapidapi_key)
             self.rapidapi_key_edit.blockSignals(False)
         self.suppress_donation_reminder = config.get("suppress_donation_reminder", False)
+        if hasattr(self, "telegram_chat_id_edit"):
+            self.telegram_enabled_checkbox.setChecked(config.get("telegram_enabled") is True)
+            self.telegram_chat_id_edit.setText(str(config.get("telegram_chat_id") or ""))
         self.dual_layout_supported = selected.get('dual_layout_supported', data.get('dual_layout_supported') if self.device_type == 'pc' else None)
         self.update_dual_layout_status()
 

@@ -4,6 +4,7 @@ The agent holds the local SEI proxies, the anchor heartbeat, pause/resume/end an
 violation monitor. It has no UI and never imports the main module: everything it needs
 from there arrives through ``AgentDeps`` (D18).
 """
+import json
 import logging
 import os
 import re
@@ -22,7 +23,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer
 
 from Libs.accounts import AccountLock, AccountStore, default_lock_dir
 from Libs.agent_protocol import PROTOCOL_VERSION, JsonLineServer, agent_server_name, hold_running_mutex
-from Libs.app_paths import data_dir_available, user_data_dir
+from Libs.app_paths import config_path, data_dir_available, user_data_dir
 from Libs.client_profiles import device_records, mobile_record_defaults, normalize_device_type
 from Libs.error_reporting import OperationError
 from Libs.gui_tasks import BackgroundTask, Work, reap_processes
@@ -91,8 +92,8 @@ class StreamAgent(QObject):
         super().__init__(parent)
         self.account_id, self.store, self.deps, self.server = account_id, store, deps, server
         self._on_exit = on_exit or QCoreApplication.quit
-        self.on_safety_result = lambda safety: None  # T10 hook: Telegram violation alerts
-        self.on_remote_end = lambda room_id, message: None  # T10 hook: Telegram "live ended"
+        self.on_safety_result = lambda safety: None  # replaced by TelegramAlerts in run_agent
+        self.on_remote_end = lambda room_id, message: None  # replaced by TelegramAlerts in run_agent
         self.state = "idle"
         self._session = self._blank_session()
         self._safety = {"status": "OK", "active_violation_count": 0, "history_violation_count": None}
@@ -539,6 +540,9 @@ class StreamAgent(QObject):
             self._finish_live(f"The {proxy.role} FFmpeg proxy stopped.", remote=True, announce=False)
             return
 
+    def current_room_id(self):
+        return self._session["room_id"] or self._last_room[0]
+
     # -- end of a live ------------------------------------------------------
     def _finish_live(self, message, remote=False, announce=True):
         """Common tail of End, TikTok closing the room and a dead proxy (D12: linger 30 minutes)."""
@@ -560,7 +564,10 @@ class StreamAgent(QObject):
         if remote:
             if announce:
                 self.server.broadcast("ended_remotely", {"message": message})
-            self.on_remote_end(room_id, message)
+            try:
+                self.on_remote_end(room_id, message)
+            except Exception:
+                log.exception("on_remote_end hook failed")
 
     # -- violation monitor --------------------------------------------------
     def _ensure_safety_monitor(self):
@@ -629,11 +636,92 @@ class StreamAgent(QObject):
         self._on_exit()
 
 
+class TelegramAlerts:
+    """Telegram alerts of one agent (D4/D15): new violation, account restricted, live ended by TikTok.
+
+    The sent-state lives in ``agent_state.json`` (D19) and is saved BEFORE sending, even while alerts are off,
+    so turning alerts on later never replays old violations and a crash never sends one twice.
+    """
+    KEEP_IDS = 200
+
+    def __init__(self, store, account_id, config_path, room_id=lambda: "", notify=None):
+        from Libs import telegram_notify
+        self.store, self.account_id, self.config_path = store, account_id, config_path
+        self.room_id, self.notify = room_id, notify or telegram_notify
+
+    def _chat_id(self):
+        """The configured chat id, or '' while alerts are off or the build has no bot token."""
+        config = {}
+        try:
+            with open(self.config_path, encoding="utf-8") as file:
+                config = json.load(file)
+        except (OSError, ValueError):
+            pass
+        config = config if isinstance(config, dict) else {}
+        chat_id = str(config.get("telegram_chat_id") or "").strip()
+        return chat_id if config.get("telegram_enabled") is True and self.notify.is_configured() else ""
+
+    def _label(self):
+        try:
+            account = self.store.get(self.account_id) or {}
+        except Exception:  # registry locked or unreadable: the alert still goes out under the account id
+            account = {}
+        return str(account.get("label") or self.account_id)
+
+    def _load_state(self):
+        """``agent_state.json`` as a dict; ``None`` when it cannot be read right now (skip this poll, never reset it)."""
+        try:
+            with open(self.store.agent_state_path(self.account_id), encoding="utf-8") as file:
+                state = json.load(file)
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+        except ValueError:
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def _send(self, text):
+        chat_id = self._chat_id()
+        if chat_id:
+            self.notify.send_async(chat_id, text)
+
+    def on_safety_result(self, result):
+        state = self._load_state()
+        if state is None:
+            return
+        notified = [str(item) for item in state.get("telegram_notified_violation_ids") or []]
+        new = self.notify.select_new_violations(result.get("active_violation_records"),
+                                                result.get("active_violation_summaries"), notified)
+        messages, changed = [], False
+        if new:
+            state["telegram_notified_violation_ids"] = (notified + [item[0] for item in new])[-self.KEEP_IDS:]
+            changed = True
+            messages.append(self.notify.format_violation_message(
+                self._label(), self.notify.hostname(), [item[1] for item in new], self.room_id()))
+        details = self.notify.restricted_details(result)  # None: this poll did not carry create_info
+        if details is not None:
+            restricted, lines = details
+            if restricted != bool(state.get("telegram_last_restricted")):
+                state["telegram_last_restricted"] = restricted
+                changed = True
+                if restricted:
+                    messages.append(self.notify.format_restricted_message(self._label(), self.notify.hostname(), lines))
+        if changed:
+            self.store.save_agent_state(self.account_id, state)
+        for text in messages:
+            self._send(text)
+
+    def on_remote_end(self, room_id, message):
+        self._send(self.notify.format_remote_end_message(self._label(), self.notify.hostname(), room_id, message))
+
+
 def _redirect_output(path):
     stream = open(path, "a", encoding="utf-8", errors="replace", buffering=1)
     sys.stdout = sys.stderr = stream
     logging.basicConfig(stream=stream, level=logging.INFO, force=True,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("urllib3").setLevel(logging.ERROR)  # its warnings can quote request URLs (Telegram bot token)
 
 
 def run_agent(account_id, deps):
@@ -660,6 +748,8 @@ def run_agent(account_id, deps):
         holder = {}
         server = JsonLineServer(agent_server_name(account_id), lambda cmd, args, reply: holder["agent"].handle(cmd, args, reply))
         agent = StreamAgent(account_id, store, deps, server, on_exit=app.quit)
+        alerts = TelegramAlerts(store, account_id, config_path(), room_id=agent.current_room_id)
+        agent.on_safety_result, agent.on_remote_end = alerts.on_safety_result, alerts.on_remote_end
         holder["agent"] = agent
         if not server.start():
             log.info("cannot open the agent pipe")

@@ -86,6 +86,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('--nofollow-import-to=DevTools,tests,pytest', args)
             self.assertEqual('--windows-console-mode=disable' in args, kind == 'Release')
 
+    def test_telegram_secret_is_compiled_in_only_when_the_file_exists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(build, 'ROOT', Path(temp)), patch('builtins.print') as shown:
+                self.assertNotIn('--include-module=_telegram_secret', build.nuitka_command('1.2.3', 'Release', 'Windows'))
+                self.assertIn('_telegram_secret.py is missing', shown.call_args.args[0])
+                (Path(temp) / '_telegram_secret.py').write_text('TELEGRAM_BOT_TOKEN = ""')
+                self.assertIn('--include-module=_telegram_secret', build.nuitka_command('1.2.3', 'Release', 'Windows'))
+
     def test_ffmpeg_extracts_only_the_binary_and_licenses(self):
         import io
         with tempfile.TemporaryDirectory() as temp:

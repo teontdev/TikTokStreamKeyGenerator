@@ -479,7 +479,7 @@ Test mới (`test_panel_agent`, hub giả):
 
 ---
 
-## [ ] T10 — Cảnh báo Telegram (agent gửi, panel cấu hình)
+## [x] T10 — Cảnh báo Telegram (agent gửi, panel cấu hình)
 
 Depends: T7, T9
 
@@ -526,6 +526,8 @@ Test (patch `requests.post`/`get`; patch `bot_token` bằng token giả):
   - Restricted: chỉ gửi khi có `create_info` và trạng thái đổi False→True.
   - `on_remote_end` gửi đúng room id.
 - `nuitka_command` có/không `--include-module` tuỳ theo file tồn tại.
+
+**Kết quả:** `test_telegram_notify` (22 test, gồm cả `TelegramAlerts` với `AccountStore` thật), `test_release_build`, `test_stream_agent`, `test_account_binding`, `test_panel_agent` (+2 test lưu/đọc cấu hình Telegram và trang bị khoá khi không có token) đều pass. Test `TelegramAlerts` đặt trong `tests/test_telegram_notify.py` (không phải `test_stream_agent.py`) cho gọn; `tests/test_panel_agent.py` cũng được sửa. Reviewer (Opus) đã sửa: `on_remote_end` được bọc try/except trong `_finish_live` và `_label` rơi về account id khi registry khoá (tránh làm hỏng luồng kết thúc live); đọc `agent_state.json` lỗi tạm thời thì bỏ qua lần poll thay vì coi như "chưa gửi gì" (tránh gửi trùng hàng loạt), file hỏng thì coi là rỗng; `restricted_details` chỉ đánh giá khi `create_info` có ít nhất một khoá ban/block/locale (payload lỗi không đảo trạng thái); `send_message` dùng chung `_clip`; hộp chọn chat có parent là dialog Settings. Security-auditor đã sửa: `getUpdates` dùng `offset=-100` (lấy 100 update mới nhất, người lạ spam bot không làm Detect trả chat của họ), Detect luôn hỏi chọn chat kể cả khi chỉ có một, logger `urllib3` của agent đặt ERROR (cảnh báo của nó có thể ghi URL chứa token vào `agent_<id>.log`), nhãn trạng thái dùng PlainText. Đã chấp nhận: lưu ID trước khi gửi nên mạng lỗi đúng lúc gửi thì cảnh báo đó mất (chỉ có dòng trong `telegram.log`, không có hàng đợi gửi lại); lần chạy đầu sau nâng cấp các vi phạm đang active sẽ được gửi như "mới"; `_clip` đếm theo code point nên tin nhiều emoji astral có thể vượt 4096 UTF-16 của Telegram (chỉ ảnh hưởng độ tin cậy); `stream_agent.py:307` gửi lỗi resume đã `_mask` sang Telegram — cần xác nhận lỗi TikTok không chứa cookie. Rủi ro D2 (ai có exe đều lấy được token) nên dùng bot riêng và `/revoke` khi lộ. Chưa kiểm tay (cần Sir): chat ID thật + test message, End live từ TikTok khi panel đóng, `logs/telegram.log` không chứa token.
 
 **Kiểm tay:**
 - Nhập chat ID thật → `Send test message` tới được Telegram.

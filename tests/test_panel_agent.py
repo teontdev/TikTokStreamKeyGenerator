@@ -245,5 +245,27 @@ class PanelAgentTests(unittest.TestCase):
         w.agent_hub.live_accounts = lambda: []  # let the cleanup close the window without asking
 
 
+    # -- Telegram settings ----------------------------------------------------------------
+    def test_telegram_settings_are_saved_to_config_and_loaded_back(self):
+        w = self.window()
+        w.telegram_enabled_checkbox.setChecked(True)
+        w.telegram_chat_id_edit.setText(' -1001 ')
+        w.save_config(show_message=False)
+        saved = json.loads(Path(self.path).read_text())
+        self.assertEqual((saved['telegram_enabled'], saved['telegram_chat_id']), (True, '-1001'))
+        w.telegram_enabled_checkbox.setChecked(False)
+        w.telegram_chat_id_edit.setText('')
+        w.load_config()
+        self.assertTrue(w.telegram_enabled_checkbox.isChecked())
+        self.assertEqual(w.telegram_chat_id_edit.text(), '-1001')
+
+    def test_notifications_page_is_disabled_without_a_bot_token(self):
+        with patch.object(gui.telegram_notify, 'is_configured', return_value=False):
+            w = self.window()
+        self.assertIn('notifications', w.settings_pages)
+        self.assertFalse(w.telegram_chat_id_edit.isEnabled() or w.telegram_test_button.isEnabled())
+        self.assertIn('no Telegram bot token', w.telegram_status_label.text())
+
+
 if __name__ == '__main__':
     unittest.main()
