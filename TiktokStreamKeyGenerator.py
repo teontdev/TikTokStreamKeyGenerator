@@ -5790,7 +5790,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.sync_chat()
 
     AGENT_STATE_LABELS = {"starting": "Starting", "live": "LIVE", "paused": "Paused",
-                          "lingering": "Ending soon (monitoring)", "stopped_error": "Error"}
+                          "lingering": "Ending", "stopped_error": "Error"}
 
     def account_row_text(self, account):
         snapshot = self.agent_hub.snapshot(account["id"]) or {}

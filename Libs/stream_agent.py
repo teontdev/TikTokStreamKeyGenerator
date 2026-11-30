@@ -83,7 +83,8 @@ def _mask(text):
 
 class StreamAgent(QObject):
     IDLE_EXIT_MS = 120_000
-    LINGER_EXIT_MS = 30 * 60_000
+    # Sir: post-live violations are checked by hand; only stay long enough for the end reply/Telegram send
+    LINGER_EXIT_MS = 15_000
     HEARTBEAT_MS = 5_000
     HEALTH_MS = 3_000
     SAFETY_MS = 60_000  # spec 002 D5: each poll costs 2-4 RapidAPI requests
@@ -552,7 +553,7 @@ class StreamAgent(QObject):
 
     # -- end of a live ------------------------------------------------------
     def _finish_live(self, message, remote=False, announce=True):
-        """Common tail of End, TikTok closing the room and a dead proxy (D12: linger 30 minutes)."""
+        """Common tail of End, TikTok closing the room and a dead proxy: stop violation checks, exit shortly."""
         if self.state not in LIVE_STATES and self.state != "starting":
             return
         room_id = self._session["room_id"]
@@ -562,6 +563,7 @@ class StreamAgent(QObject):
         self._pending = ""
         self._timers["heartbeat"].stop()
         self._timers["health"].stop()
+        self._timers["safety"].stop()  # violations only matter while live: no RapidAPI calls after the end
         self._reap(self._proxies)
         self._proxies = []
         last_error = self._session["last_error"]

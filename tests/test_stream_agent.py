@@ -293,15 +293,11 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([[p.role for p in group] for group in reaped], [['landscape']])
         self.assertEqual(self.agent.state, 'stopped_error')
 
-    def test_violations_keep_being_checked_for_the_last_room_while_lingering(self):
+    def test_violation_checks_stop_when_the_live_ends(self):
         self.start()
+        self.assertTrue(self.agent._timers['safety'].isActive())
         self.request('end')
-        captured = []
-        original = FakeStream.getViolationStatus
-        FakeStream.getViolationStatus = lambda stream, **kwargs: captured.append(kwargs) or {}
-        self.addCleanup(setattr, FakeStream, 'getViolationStatus', original)
-        self.agent._poll_safety()
-        self.assertEqual((captured[0]['room_id'], captured[0]['priority_region']), ('1001', 'US'))
+        self.assertFalse(self.agent._timers['safety'].isActive())
 
     def test_three_already_ended_heartbeats_end_the_live_remotely(self):
         self.start()
