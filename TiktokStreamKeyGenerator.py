@@ -4016,9 +4016,10 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.net_proxy_output.setFixedHeight(36)
         allow_horizontal_shrink(self.net_proxy_output)
         net_row.addWidget(self.net_proxy_output)
-        self.net_proxy_check_button = QPushButton("Check IP")
-        self.net_proxy_check_button.setFixedHeight(36)
-        allow_button_shrink(self.net_proxy_check_button)
+        self.net_proxy_check_button = ToolButton(FluentIcon.SYNC)  # icon only: the field keeps the row's width
+        self.net_proxy_check_button.setFixedSize(36, 36)
+        self.net_proxy_check_button.setToolTip("Check exit IP")
+        self.net_proxy_check_button.setAccessibleName("Check exit IP")
         self.net_proxy_check_button.clicked.connect(lambda: self.refresh_net_proxy_status(force=True))
         net_row.addWidget(self.net_proxy_check_button)
         output_layout.addLayout(net_row)
@@ -6091,20 +6092,25 @@ class StreamKeyGeneratorWindow(AccentWindow):
         via = f"{shown}" if shown else "No proxy (direct)"
         token = self._net_proxy_token = object()
         if not shown and not force:  # direct: the home IP is only checked on demand (Check IP)
-            self.net_proxy_output.setText(via)
+            self._show_net_proxy(via)
             self.net_proxy_check_button.setEnabled(True)
             return
 
         def show(text):
             if self._net_proxy_token is token:  # a newer check (account switch) wins
-                self.net_proxy_output.setText(text)
+                self._show_net_proxy(text)
                 self.net_proxy_check_button.setEnabled(True)
 
-        self.net_proxy_output.setText(f"{via} → checking exit IP…")
+        self._show_net_proxy(f"{via} → checking exit IP…")
         self.net_proxy_check_button.setEnabled(False)
         # check_exit_ip errors are fixed strings (BUG-001): never the proxy URL or password.
         BackgroundTask(self, Work(net_proxy.check_exit_ip, proxy), lambda ip: show(f"{via} → exit IP {ip}"),
                        lambda error: show(f"{via} → {error}")).start()
+
+    def _show_net_proxy(self, text):
+        self.net_proxy_output.setText(text)
+        self.net_proxy_output.setCursorPosition(0)  # keep the proxy ip:port visible when the text is longer
+        self.net_proxy_output.setToolTip(text)
 
     def set_proxy_status(self, message):
         if hasattr(self, "proxy_status_output"):
