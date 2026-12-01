@@ -3378,6 +3378,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._update_window_title()
 
         self._build_ui()
+        self.refresh_net_proxy_status()
         self.chat_messages_received.connect(self.on_chat_messages)
         self.chat_stats_received.connect(self.on_chat_stats)
         self.chat_status_changed.connect(self.on_chat_status)
@@ -4002,6 +4003,25 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.toggle_stream_credentials_button.setParent(self)
         self.toggle_stream_credentials_button.hide()
         output_layout.addLayout(proxy_row)
+
+        # Spec 005: the account's HTTP proxy (ip:port only, never the password) and the exit IP TikTok sees.
+        net_row = QHBoxLayout()
+        net_row.setSpacing(5)
+        net_label = QLabel("Net Proxy:")
+        net_label.setStyleSheet("font-weight: bold;")
+        allow_label_shrink(net_label)
+        net_row.addWidget(net_label)
+        self.net_proxy_output = QLineEdit()
+        self.net_proxy_output.setReadOnly(True)
+        self.net_proxy_output.setFixedHeight(36)
+        allow_horizontal_shrink(self.net_proxy_output)
+        net_row.addWidget(self.net_proxy_output)
+        self.net_proxy_check_button = QPushButton("Check IP")
+        self.net_proxy_check_button.setFixedHeight(36)
+        allow_button_shrink(self.net_proxy_check_button)
+        self.net_proxy_check_button.clicked.connect(lambda: self.refresh_net_proxy_status(force=True))
+        net_row.addWidget(self.net_proxy_check_button)
+        output_layout.addLayout(net_row)
 
         stats_group, stats_layout = section("Realtime Stats", grid=True)
         stats_layout.setHorizontalSpacing(8)
@@ -5874,6 +5894,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
             return
         self.account = fresh
         _bind_account_proxy(fresh)  # spec 005 3.6: a proxy edited in Manage accounts applies at once
+        self.refresh_net_proxy_status()
         self._update_window_title()
         if self.is_live or self._foreground_task:
             return  # new cookies are picked up the next time this account is selected
@@ -5926,6 +5947,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.retry_devices_button.hide()
         self.account, self.account_id = account, account["id"]
         _bind_account_proxy(account)  # spec 005: before the requests below
+        self.refresh_net_proxy_status()
         self.cookie_file_path = self.account_store.cookies_path(account)
         self.load_config()
         self._update_window_title()
@@ -6058,6 +6080,31 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.login_button.setEnabled(self.device_type == 'pc')
         self.update_stream_controls(has_cookies=has_cookies)
         self.sync_audience_safety_timer()
+
+    def refresh_net_proxy_status(self, force=False):
+        """Show the bound account's proxy (ip:port) and check the exit IP in the background."""
+        proxy = self.account.get("net_proxy", "") or ""
+        if not force and proxy == getattr(self, "_net_proxy_checked", None):
+            return  # same proxy as the last check (cookie reloads, switching between accounts sharing it)
+        self._net_proxy_checked = proxy
+        shown = net_proxy.mask(proxy)
+        via = f"{shown}" if shown else "No proxy (direct)"
+        token = self._net_proxy_token = object()
+        if not shown and not force:  # direct: the home IP is only checked on demand (Check IP)
+            self.net_proxy_output.setText(via)
+            self.net_proxy_check_button.setEnabled(True)
+            return
+
+        def show(text):
+            if self._net_proxy_token is token:  # a newer check (account switch) wins
+                self.net_proxy_output.setText(text)
+                self.net_proxy_check_button.setEnabled(True)
+
+        self.net_proxy_output.setText(f"{via} → checking exit IP…")
+        self.net_proxy_check_button.setEnabled(False)
+        # check_exit_ip errors are fixed strings (BUG-001): never the proxy URL or password.
+        BackgroundTask(self, Work(net_proxy.check_exit_ip, proxy), lambda ip: show(f"{via} → exit IP {ip}"),
+                       lambda error: show(f"{via} → {error}")).start()
 
     def set_proxy_status(self, message):
         if hasattr(self, "proxy_status_output"):

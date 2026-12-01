@@ -1,10 +1,12 @@
 """The panel is bound to one account: per-account data lives in its profile, global data in config.json."""
 import json
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from tests import test_client_modes as base
 from tests.gui_helpers import AgentStub
@@ -52,6 +54,25 @@ class AccountBindingTests(unittest.TestCase):
         self.assertTrue(config['suppress_donation_reminder'])
         self.assertEqual(config['last_account_id'], w.account_id)
         self.assertNotIn('rapidapi_key', profile)
+
+    def test_net_proxy_row_shows_ip_port_and_exit_ip_never_the_password(self):
+        w = self.window()
+        self.assertEqual(w.net_proxy_output.text(), 'No proxy (direct)')  # direct: no automatic network call
+        second = w.account_store.create(label='Second')
+        w.account_store.update(second['id'], net_proxy='1.2.3.4:80:u:secretpw')
+        self.addCleanup(gui.net_proxy.set_active, '')
+        with patch.object(gui.net_proxy, 'check_exit_ip', return_value='9.9.9.9') as check:
+            self.assertTrue(self.switch(w, second['id']))
+            deadline = time.monotonic() + 5
+            while 'checking' in w.net_proxy_output.text() and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+        check.assert_called_once_with('1.2.3.4:80:u:secretpw')
+        self.assertEqual(w.net_proxy_output.text(), '1.2.3.4:80 → exit IP 9.9.9.9')
+        self.assertNotIn('secretpw', w.net_proxy_output.text())
+        with patch.object(gui.net_proxy, 'check_exit_ip') as again:
+            w.refresh_net_proxy_status()  # same proxy (cookie reload): no new check
+        again.assert_not_called()
 
     def test_second_account_does_not_inherit_legacy_device_id(self):
         w = self.window()
