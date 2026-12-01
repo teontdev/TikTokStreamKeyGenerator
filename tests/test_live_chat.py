@@ -262,7 +262,7 @@ class WorkerTests(unittest.TestCase):
         stream.s.post.assert_not_called()
 
     def test_reconnect_refreshes_tokens_and_preserves_cursor(self):
-        stream = SimpleNamespace(client=SimpleNamespace(record={'device_id': '111'}),
+        stream = SimpleNamespace(client=SimpleNamespace(record={'device_id': '111'}), proxy_url='',
                                  s=SimpleNamespace(headers={'user-agent': 'fixture'}, cookies=requests.cookies.RequestsCookieJar()),
                                  _apply_live_studio_headers=lambda: ('1.37.4', '5.0 fixture'))
         client = self.client(retry_delays=(0,))
@@ -293,6 +293,58 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(sent_types, ['hb', 'ack'])
         self.assertTrue(any('Reconnecting' in c.args[0] for c in client.on_status.call_args_list))
 
+    def _connect_once(self, proxy_url):  # spec 005 mục 3.4
+        stream = SimpleNamespace(client=SimpleNamespace(record={'device_id': '111'}), proxy_url=proxy_url,
+                                 s=SimpleNamespace(headers={'user-agent': 'fixture'}, cookies=requests.cookies.RequestsCookieJar()),
+                                 _apply_live_studio_headers=lambda: ('1.37.4', '5.0 fixture'))
+        client = self.client(retry_delays=(0,))
+        client.stream_factory = lambda: contextlib.nullcontext(stream)
+        ws = Mock()
+        ws.__enter__ = Mock(return_value=ws)
+        ws.__exit__ = Mock(return_value=False)
+        def recv(**kwargs):
+            client._stop.set()
+            return chat.heartbeat_frame()
+        ws.recv.side_effect = recv
+        client.connector = Mock(return_value=ws)
+        client._bootstrap = lambda _s, _p: chat.decode_response(response([], bootstrap=True))
+        with patch.object(chat, 'open_upstream', return_value='tunnel-sock') as upstream:
+            client._run()
+        return client.connector.call_args.kwargs, upstream
+
+    def test_socket_uses_the_account_proxy(self):
+        kwargs, upstream = self._connect_once('http://u:p%40x@1.2.3.4:8080')
+        self.assertEqual(kwargs['sock'], 'tunnel-sock')  # own CONNECT tunnel; websockets never sees the proxy URL
+        self.assertNotIn('proxy', kwargs)
+        proxy_url, host, port, tls = upstream.call_args.args
+        self.assertEqual((proxy_url, port, tls), ('http://u:p%40x@1.2.3.4:8080', 443, False))
+        self.assertTrue(host)
+
+    def test_proxy_error_text_never_reaches_the_status(self):  # BUG-001: InvalidProxy prints the proxy URL
+        from websockets.exceptions import InvalidProxy
+        stream = SimpleNamespace(client=SimpleNamespace(record={'device_id': '111'}), proxy_url='http://u:secretpw@1.2.3.4:8080',
+                                 s=SimpleNamespace(headers={'user-agent': 'fixture'}, cookies=requests.cookies.RequestsCookieJar()),
+                                 _apply_live_studio_headers=lambda: ('1.37.4', '5.0 fixture'))
+        client = self.client(retry_delays=(0,))
+        client.stream_factory = lambda: contextlib.nullcontext(stream)
+        client._bootstrap = lambda _s, _p: chat.decode_response(response([], bootstrap=True))
+
+        def fail(*args, **kwargs):
+            client._stop.set()
+            raise InvalidProxy('http://u:secretpw@1.2.3.4:8080', 'bad')
+        client.connector = Mock()
+        with patch.object(chat, 'open_upstream', side_effect=fail):
+            client._run()
+        client.connector.assert_not_called()  # D4: a failed tunnel never falls back to a direct socket
+        self.assertTrue(client.on_status.call_args_list)
+        self.assertNotIn('secretpw', repr(client.on_status.call_args_list))
+
+    def test_socket_without_proxy_keeps_library_default(self):
+        kwargs, upstream = self._connect_once('')
+        self.assertNotIn('sock', kwargs)
+        self.assertNotIn('proxy', kwargs)
+        upstream.assert_not_called()
+
     def test_retry_delay_grows_and_stop_interrupts_backoff(self):
         client = self.client(retry_delays=(1, 2, 4))
         client.stream_factory.side_effect = RuntimeError('private token URL')
@@ -308,7 +360,7 @@ class WorkerTests(unittest.TestCase):
     def test_idle_socket_reconnects(self):
         # Clock reaches the idle limit after the first receive timeout.
         client = self.client(clock=Mock(side_effect=[0, 0, 0, 46, 46]), retry_delays=(1,))
-        stream = SimpleNamespace(client=SimpleNamespace(record={}),
+        stream = SimpleNamespace(client=SimpleNamespace(record={}), proxy_url='',
             s=SimpleNamespace(headers={}, cookies=requests.cookies.RequestsCookieJar()),
             _apply_live_studio_headers=lambda: ('1.37.4', 'fixture'))
         client.stream_factory = lambda: contextlib.nullcontext(stream)
@@ -329,7 +381,7 @@ class WorkerTests(unittest.TestCase):
         complete = threading.Event()
         acknowledged = threading.Event()
         received, acknowledgements, requests_seen, errors = [], [], [], []
-        stream = SimpleNamespace(client=SimpleNamespace(record={'device_id': '111'}),
+        stream = SimpleNamespace(client=SimpleNamespace(record={'device_id': '111'}), proxy_url='',
             s=SimpleNamespace(headers={'user-agent': 'fixture'}, cookies=requests.cookies.RequestsCookieJar()),
             _apply_live_studio_headers=lambda: ('1.37.4', 'fixture'))
         client = self.client(retry_delays=(0.01,))

@@ -42,7 +42,8 @@ Memory áp dụng: `BUG-001` theo tinh thần mở rộng: không log, không in
   - Verification: `run_tests.py test_net_proxy test_net_proxy_http test_client_modes test_stream_agent test_account_binding test_region_context test_device_setup`
   - Lưu ý: `test_client_modes` đang có thay đổi chưa commit của việc khác; nếu nó fail vì lý do không liên quan thì ghi rõ trong Kết quả, không sửa hộ.
 
-- [ ] **T3 — Kênh chat WebSocket qua proxy** (spec 3.4) · Depends: T2, T4
+- [x] **T3 — Kênh chat WebSocket qua proxy** (spec 3.4) · Depends: T2, T4
+  - Kết quả: tự làm. Verification OK: `test_live_chat` (40). Reviewer (Opus): APPROVE, đã thêm test lỗi proxy không lộ mật khẩu ra status. Security-auditor: lỗi chức năng (websockets `proxy=` không giải mã `%xx` → mật khẩu có ký tự đặc biệt bị 407 mãi) đã sửa bằng `open_upstream` + `sock=`; Low (`getattr` mặc định rỗng = đi thẳng) đã sửa bằng `stream.proxy_url`. Re-review T4 xác nhận `live_chat` dùng `open_upstream` đúng; websockets tự đóng `sock` khi handshake lỗi (`sync/client.py:375-377`).
   - Người viết: tự làm (khoảng 5 dòng).
   - Chỉ sửa: `Libs/live_chat.py`, `tests/test_live_chat.py`
   - `Libs/live_chat.py:427`: khi `stream.proxy_url` khác rỗng, tự mở đường ống CONNECT bằng `rtmp_tunnel.open_upstream(proxy_url, host, 443, False)` rồi truyền `sock=` cho `self.connector(...)`; rỗng thì không truyền `sock`/`proxy`. Không dùng `proxy=` của websockets vì nó không giải mã `%xx` trong user/pass (mật khẩu có `@ : / …` sẽ bị 407 mãi) — security-auditor phát hiện khi review. Đọc `stream.proxy_url` trực tiếp (không `getattr` mặc định rỗng) để thiếu thuộc tính thì lỗi chứ không đi thẳng.

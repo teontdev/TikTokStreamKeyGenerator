@@ -16,6 +16,7 @@ import requests
 from websockets.sync.client import connect
 
 from Libs.domain_routing import attach_webcast_ntp_t0, get_synced_unix_seconds, update_ntp_from_response
+from Libs.rtmp_tunnel import open_upstream
 
 MAX_PACKET_BYTES = 8 * 1024 * 1024
 WS_PATH = '/webcast/im/ws_proxy/ws_reuse_supplement/'
@@ -424,10 +425,16 @@ class LiveChatClient:
                     headers = {'Pragma': 'no-cache', 'Cache-Control': 'no-cache', 'Accept-Language': 'en-US'}
                     if cookie:
                         headers['Cookie'] = cookie
+                    tunnel = {}
+                    if stream.proxy_url:  # spec 005: same exit IP as the account's API calls
+                        # Own CONNECT: websockets' proxy= does not percent-decode the user/password.
+                        target = urlsplit(url)
+                        tunnel['sock'] = open_upstream(stream.proxy_url, target.hostname, target.port or 443,
+                                                       False, timeout=10)
                     with self.connector(url, additional_headers=headers, origin='file://',
                                         user_agent_header=stream.s.headers.get('user-agent'),
                                         open_timeout=10, close_timeout=1, max_size=MAX_PACKET_BYTES,
-                                        ping_interval=None) as ws:
+                                        ping_interval=None, **tunnel) as ws:
                         with self._socket_lock:
                             self._socket = ws
                         if self._stop.is_set():
