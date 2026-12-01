@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from Libs import account_manager_ui as ui
 from Libs.accounts import AccountLock, AccountStore
@@ -74,6 +74,15 @@ class ManagerTests(unittest.TestCase):
         with patch.object(ui.QInputDialog, 'getText', return_value=('  Renamed ', True)):
             dialog.rename()
         self.assertEqual(self.store.get(self.first['id'])['label'], 'Renamed')
+
+    def test_buttons_are_not_clipped_at_default_size(self):
+        dialog = self.dialog()
+        dialog.show()
+        self.addCleanup(dialog.close)
+        QApplication.processEvents()
+        for button in dialog.findChildren(QPushButton):
+            if button.isVisible():
+                self.assertGreaterEqual(button.width(), button.sizeHint().width(), button.text())
 
     def test_proxy_column_shows_only_ip_port(self):
         self.store.update(self.first['id'], net_proxy='1.2.3.4:80:user:secretpw')

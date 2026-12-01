@@ -57,8 +57,13 @@ class AccountManagerDialog(AccentDialog):
         self.remove_button = PushButton("Remove")
         self.use_button = PrimaryPushButton("Use this account")
         close_button = PushButton("Close")
-        for button in (self.add_file_button, self.add_studio_button, self.add_empty_button,
-                       self.rename_button, self.proxy_button, self.check_ip_button, self.remove_button):
+        # Two rows: nine buttons on one row get their labels clipped at the default width.
+        add_row = QHBoxLayout()
+        for button in (self.add_file_button, self.add_studio_button, self.add_empty_button):
+            add_row.addWidget(button)
+        add_row.addStretch(1)
+        layout.addLayout(add_row)
+        for button in (self.rename_button, self.proxy_button, self.check_ip_button, self.remove_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         buttons.addWidget(self.use_button)
@@ -78,6 +83,7 @@ class AccountManagerDialog(AccentDialog):
             self.add_studio_button.hide()
         self.refresh(select=current_account_id)
         style_controls(self)
+        self.resize(max(self.width(), self.sizeHint().width()), self.height())  # large fonts/DPI: never clip button labels
 
     # -- table ----------------------------------------------------------
     def cookies_status(self, account):
