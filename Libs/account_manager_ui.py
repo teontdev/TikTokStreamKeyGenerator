@@ -5,7 +5,7 @@ import shutil
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                               QTableWidgetItem, QVBoxLayout)
+                               QLineEdit, QTableWidgetItem, QVBoxLayout)
 
 from Libs import net_proxy
 from Libs.accounts import AccountLock, AccountStoreError, load_cookie_entries
@@ -173,15 +173,29 @@ class AccountManagerDialog(AccentDialog):
         account = self.store.get(account_id) if account_id else None
         if account is None or self.is_running(account_id):
             return
+        old = account.get("net_proxy", "") or ""
+        # Password echo: the stored value includes the proxy password (screen sharing / over-the-shoulder).
         text, accepted = QInputDialog.getText(self, "Account proxy", "Proxy (ip:port:user:pass, để trống = không dùng):",
-                                              text=account.get("net_proxy", ""))
+                                              echo=QLineEdit.EchoMode.Password, text=old)
         if not accepted or self.is_running(account_id):  # D7: the agent may have started while the dialog was open
             return
         try:
             parsed = net_proxy.parse(text)
+        except ValueError as exc:
+            QMessageBox.critical(self, "Cannot set proxy", str(exc))
+            return
+        if old and not parsed and QMessageBox.question(
+                self, "Remove proxy",
+                f"Remove the proxy of {account.get('label', account_id)}?\n\n"
+                "TikTok traffic of this account will then go directly from this computer's IP.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        if self.is_running(account_id):  # D7 again: the agent may have started while the confirmation was open
+            return
+        try:
             self.store.update(account_id, net_proxy=parsed)
-        except (ValueError, AccountStoreError, OSError) as exc:
-            QMessageBox.critical(self, "Cannot set proxy", str(exc) if isinstance(exc, ValueError) else "Cannot save the proxy.")
+        except (AccountStoreError, OSError):
+            QMessageBox.critical(self, "Cannot set proxy", "Cannot save the proxy.")
             return
         self.refresh(select=account_id)
 

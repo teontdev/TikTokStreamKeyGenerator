@@ -166,7 +166,7 @@ Use **Manage accounts** to add accounts (from a cookies file, from LIVE Studio, 
 
 ## Per-account proxy
 
-Each account can use its own HTTP proxy for its TikTok traffic. Open **Manage accounts**, select the account, click **Proxy…** and enter `ip:port` or `ip:port:user:pass` (HTTP CONNECT proxies only; leave empty for no proxy). The table, status line and logs show only `ip:port`; the **Proxy…** dialog shows the full stored value, password included, so do not open it while sharing your screen.
+Each account can use its own HTTP proxy for its TikTok traffic. Open **Manage accounts**, select the account, click **Proxy…** and enter `ip:port` or `ip:port:user:pass` (HTTP CONNECT proxies only; leave empty for no proxy). The table, status line and logs show only `ip:port`, and the **Proxy…** dialog masks what you type. Clearing an existing proxy asks for confirmation, because the account then connects directly from this computer's IP.
 
 - A broken proxy is an error: the account never falls back to a direct connection.
 - RapidAPI, Telegram and the updater always go direct.
