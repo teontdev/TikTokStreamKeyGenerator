@@ -34,6 +34,21 @@ class AccountStoreTests(AccountsTestBase):
         self.assertTrue(os.path.isfile(copied))
         self.assertEqual(self.store.load()[0]["id"], account["id"])
 
+    def test_net_proxy_for_cookies_finds_the_cookie_owner(self):
+        source = self.write("src.json", COOKIES)
+        with_proxy = self.store.create(cookies_source=source)
+        without = self.store.create(cookies_source=source)
+        self.store.update(with_proxy["id"], net_proxy="1.2.3.4:8080:u:p")
+        path = self.store.cookies_path(with_proxy)
+        self.assertEqual(self.store.net_proxy_for_cookies(path), "1.2.3.4:8080:u:p")
+        self.assertEqual(self.store.net_proxy_for_cookies(path.upper() if os.name == "nt" else path),
+                         "1.2.3.4:8080:u:p")
+        self.assertEqual(self.store.net_proxy_for_cookies(self.store.cookies_path(without)), "")
+        self.assertIsNone(self.store.net_proxy_for_cookies(os.path.join(self.root, "other.json")))
+        self.assertIsNone(self.store.net_proxy_for_cookies(""))
+        self.store.update(with_proxy["id"], net_proxy=None)  # hand-edited null = no proxy, not "unknown owner"
+        self.assertEqual(self.store.net_proxy_for_cookies(path), "")
+
     def test_create_rejects_invalid_cookies_without_leaving_account(self):
         bad = self.write("bad.json", {"nope": 1})
         with self.assertRaises(RuntimeError):

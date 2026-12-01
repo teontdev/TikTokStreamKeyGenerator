@@ -203,6 +203,16 @@ class AccountStore:
         path = account.get("cookies_path") or f"accounts/{account['id']}/cookies.json"
         return os.path.normpath(path if os.path.isabs(path) else os.path.join(self.root, path))
 
+    def net_proxy_for_cookies(self, path):
+        """Proxy of the account owning this cookies file: '' = no proxy, None = no account owns it."""
+        if not path:
+            return None
+        target = os.path.normcase(os.path.abspath(path))
+        for account in self.load():
+            if os.path.normcase(os.path.abspath(self.cookies_path(account))) == target:
+                return account.get("net_proxy") or ""
+        return None
+
     def relative_cookies_path(self, path):
         absolute = os.path.abspath(path)
         try:
