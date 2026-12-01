@@ -101,13 +101,6 @@ class ManagerTests(unittest.TestCase):
         self.assertNotIn('secretpw', str(error.call_args))
         self.assertEqual(self.store.get(self.first['id'])['net_proxy'], '1.2.3.4:80:u:secretpw')
 
-    def test_proxy_dialog_masks_the_stored_value(self):
-        self.store.update(self.first['id'], net_proxy='1.2.3.4:80:u:secretpw')
-        dialog = self.dialog()
-        with patch.object(ui.QInputDialog, 'getText', return_value=('', False)) as ask:
-            dialog.set_proxy()
-        self.assertEqual(ask.call_args.kwargs['echo'], ui.QLineEdit.EchoMode.Password)
-
     def test_clearing_proxy_asks_and_keeps_it_unless_confirmed(self):
         self.store.update(self.first['id'], net_proxy='1.2.3.4:80:u:secretpw')
         dialog = self.dialog()

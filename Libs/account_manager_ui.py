@@ -5,7 +5,7 @@ import shutil
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                               QLineEdit, QTableWidgetItem, QVBoxLayout)
+                               QTableWidgetItem, QVBoxLayout)
 
 from Libs import net_proxy
 from Libs.accounts import AccountLock, AccountStoreError, load_cookie_entries
@@ -180,9 +180,9 @@ class AccountManagerDialog(AccentDialog):
         if account is None or self.is_running(account_id):
             return
         old = account.get("net_proxy", "") or ""
-        # Password echo: the stored value includes the proxy password (screen sharing / over-the-shoulder).
+        # Plain text on purpose (Sir's choice): the full value, password included, is shown so it can be edited.
         text, accepted = QInputDialog.getText(self, "Account proxy", "Proxy (ip:port:user:pass, để trống = không dùng):",
-                                              echo=QLineEdit.EchoMode.Password, text=old)
+                                              text=old)
         if not accepted or self.is_running(account_id):  # D7: the agent may have started while the dialog was open
             return
         try:
