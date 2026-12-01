@@ -17,7 +17,9 @@ class ParseTests(unittest.TestCase):
                      "a@b:80:u:secretpw", "a b:80", "a/b:80", ":80:u:secretpw", "1.2.3.4:x:u:secretpw",
                      "1.2.3.4:80::secretpw", "1.2.3.4:８０:u:secretpw", "ho#st:80:u:secretpw",
                      "ho?st:80:u:secretpw", "[1.2.3.4]:80:u:secretpw", "ho\st:80:u:secretpw",
-                     "ho%st:80:u:secretpw", "ho／st:80:u:secretpw", "host:80:u:secretpw", 8080):
+                     "ho%st:80:u:secretpw", "ho／st:80:u:secretpw", "host:80:u:secretpw", 8080,
+                     ".:1:u:secretpw", "..:1:u:secretpw", "a..:1:u:secretpw", "a..b:1:u:secretpw",
+                     "192.168.1.10..:1:u:secretpw", ".a:1:u:secretpw"):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError) as caught:
                     net_proxy.parse(text)

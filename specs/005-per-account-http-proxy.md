@@ -203,6 +203,9 @@ Công cụ dùng chung cho test: **proxy giả**, một server TCP trên `127.0.
 
 - **Chưa kiểm chứng với TikTok thật.** Việc máy chủ nhận video của TikTok chấp nhận luồng đi qua đường hầm chỉ xác nhận được ở T6. Nếu bị từ chối, nghi vấn đầu tiên là `tcurl` hoặc TLS của `rtmps`.
 - **Liên kết mở bằng trình duyệt của Sir** (ví dụ trang kháng nghị chính thức) đi bằng mạng của trình duyệt, không qua proxy của tài khoản. Ngoài phạm vi.
+- **Đăng nhập bằng trình duyệt đi IP nhà.** Chỉ `prepare_login` qua proxy; trang đăng nhập TikTok mở bằng `webbrowser.open` nên phần nhập tài khoản và cấp `sessionid` đi bằng mạng của trình duyệt. Muốn tách cả bước này thì Sir cần cấu hình proxy cho trình duyệt riêng.
+- **Ảnh emote** trong bảng quà/viewer tải bằng `QNetworkAccessManager` từ `*.tiktokcdn.com`, đi thẳng, không kèm cookie. Chấp nhận.
+- **Hai tài khoản trỏ cùng một file cookie** mà proxy khác nhau thì `net_proxy_for_cookies` ném `AccountStoreError` và `Stream` không dựng được (fail-closed, tránh trường hợp tài khoản có proxy đi thẳng vì tài khoản không proxy đứng trước trong registry). Proxy giống nhau thì chạy bình thường.
 - **Mật khẩu proxy lưu dạng đọc được** trong registry tài khoản, cùng mức với cookie đang lưu cạnh đó.
 - **Check IP gọi `api.ipify.org`**, một dịch vụ bên ngoài; request chỉ chứa IP nguồn, không chứa dữ liệu tài khoản.
 - **Proxy theo tài khoản, không theo luồng.** Dual Layout (hai luồng video của một tài khoản) dùng chung một proxy; mỗi luồng một đường hầm riêng.

@@ -8,11 +8,13 @@ try:
 except Exception:
     curl_requests = None
 
+from . import net_proxy
+
 
 def _new_http_session():
     if curl_requests is not None:
-        return curl_requests.Session(impersonate="chrome")
-    return requests.session()
+        return net_proxy.apply(curl_requests.Session(impersonate="chrome"))
+    return net_proxy.apply(requests.session())
 
 
 DEFAULT_TIKTOK_USER_AGENT = os.getenv(

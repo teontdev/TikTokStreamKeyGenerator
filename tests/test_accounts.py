@@ -49,6 +49,17 @@ class AccountStoreTests(AccountsTestBase):
         self.store.update(with_proxy["id"], net_proxy=None)  # hand-edited null = no proxy, not "unknown owner"
         self.assertEqual(self.store.net_proxy_for_cookies(path), "")
 
+    def test_shared_cookies_with_different_proxies_fail_closed(self):
+        source = self.write("src.json", COOKIES)
+        a, b = self.store.create(cookies_source=source), self.store.create(cookies_source=source)
+        shared = self.store.cookies_path(a)
+        self.store.update(b["id"], cookies_path=shared)
+        self.assertEqual(self.store.net_proxy_for_cookies(shared), "")
+        self.store.update(b["id"], net_proxy="1.2.3.4:8080:u:secretpw")
+        with self.assertRaises(AccountStoreError) as raised:
+            self.store.net_proxy_for_cookies(shared)
+        self.assertNotIn("secretpw", str(raised.exception))
+
     def test_create_rejects_invalid_cookies_without_leaving_account(self):
         bad = self.write("bad.json", {"nope": 1})
         with self.assertRaises(RuntimeError):

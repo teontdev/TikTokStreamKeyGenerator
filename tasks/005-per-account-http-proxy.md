@@ -28,7 +28,8 @@ Memory áp dụng: `BUG-001` theo tinh thần mở rộng: không log, không in
   - Test: spec mục 4, điểm 1 và 2.
   - Verification: `run_tests.py test_net_proxy test_accounts`
 
-- [ ] **T2 — Kênh API: mọi phiên TikTok đi qua proxy của tài khoản** (spec 3.3) · Depends: T1
+- [x] **T2 — Kênh API: mọi phiên TikTok đi qua proxy của tài khoản** (spec 3.3) · Depends: T1
+  - Kết quả: implementer (high) + phiên chính. Verification OK: `test_net_proxy test_net_proxy_http test_accounts test_account_binding test_client_modes test_region_context test_device_setup` (`test_stream_agent` chạy cùng T4). Reviewer (Opus): APPROVE, đã thêm test fail-closed ở `Stream`. Security-auditor: Medium đã sửa (regex host chặn `.`, `..`, `a..` vì libcurl in nguyên URL proxy kèm mật khẩu), Low đã sửa (`net_proxy_for_cookies` ném `AccountStoreError` khi hai tài khoản chung file cookie mà proxy khác nhau). Giới hạn đăng nhập trình duyệt, ảnh emote, cookie dùng chung ghi vào spec mục 5. Chưa làm (gợi ý reviewer, mức thấp): đặt lại `trust_env=True` khi `apply(session, '')`; test nhánh `requests` dự phòng.
   - Người viết: `implementer` effort `high` (danh tính tài khoản, secret, nhiều điểm gọi).
   - Chỉ sửa: `TiktokStreamKeyGenerator.py`, `Libs/device_gen.py`, `Libs/domain_routing.py`, `Libs/mobile_device_gen.py`, `Libs/stream_agent.py`, `Libs/net_proxy.py`, `tests/test_net_proxy_http.py` (mới), `tests/gui_helpers.py` (proxy giả, nếu đặt ở đây)
   - Bốn hàm `_new_http_session()` (`TiktokStreamKeyGenerator.py:139`, `Libs/device_gen.py:27`, `Libs/domain_routing.py:12`, `Libs/mobile_device_gen.py:253`) gọi `net_proxy.apply(session)`.

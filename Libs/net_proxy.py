@@ -7,7 +7,8 @@ import re
 from urllib.parse import quote
 
 # ASCII only: curl/urllib/websockets echo the whole proxy URL (password included) when they cannot parse the host.
-_HOST = re.compile(r"[A-Za-z0-9._-]+")
+# Labels separated by single dots: libcurl echoes the URL for hosts like "." or "a..".
+_HOST = re.compile(r"(?:[A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]+\.?")
 
 _active = ""
 

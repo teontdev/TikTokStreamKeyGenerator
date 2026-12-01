@@ -80,7 +80,7 @@ from Libs.app_paths import atomic_write_json, config_path, is_frozen_build, is_m
 from Libs.accounts import (HEARTBEAT_SIGNATURE_REUSE_CHOICES, AccountLock, AccountStore, AccountStoreError,
                            default_lock_dir, heartbeat_signature_reuse_seconds, load_cookie_entries,
                            normalize_cookie_payload, stats_source)
-from Libs import telegram_notify
+from Libs import net_proxy, telegram_notify
 from Libs.data_location_ui import DataLocationPage, ensure_data_dir_available, start_new_panel
 from Libs.agent_client import AgentHub
 from Libs.agent_protocol import JsonLineServer, hold_running_mutex, panel_server_name, send_once
@@ -138,14 +138,23 @@ CURL_CFFI_IMPERSONATE = "chrome"
 
 def _new_http_session():
     if curl_requests is not None:
-        return curl_requests.Session(impersonate=CURL_CFFI_IMPERSONATE)
-    return requests.Session()
+        return net_proxy.apply(curl_requests.Session(impersonate=CURL_CFFI_IMPERSONATE))
+    return net_proxy.apply(requests.Session())
+
+
+def _bind_account_proxy(account):
+    """Spec 005: process-wide proxy of the bound account. An invalid stored value stays active so every
+    session refuses to start (D4: never fall back to the home IP); the panel itself must still open."""
+    try:
+        net_proxy.set_active(account.get("net_proxy", ""))
+    except ValueError:
+        print("account proxy is invalid; TikTok requests are blocked until it is fixed")
 
 
 def _http_get(url, **kwargs):
-    if curl_requests is not None:
-        return curl_requests.get(url, impersonate=CURL_CFFI_IMPERSONATE, **kwargs)
-    return requests.get(url, **kwargs)
+    # Spec 005: a proxied session, not get(proxies=...): the one-off helpers keep trust_env, so NO_PROXY could bypass it.
+    with _new_http_session() as session:
+        return session.get(url, **kwargs)
 
 
 def _is_http_timeout(exc):
@@ -539,7 +548,14 @@ class Stream:
         if kind == 'mobile':
             record = mobile_record_defaults(record)
         self.client = ClientImplementation(kind, record)
+        self.cookies_path = _normalize_configured_path(cookies_path or _configured_cookies_path())
         self.s = _new_http_session()
+        # Spec 005: the cookie owner's proxy wins over the panel's current one (a late task of the
+        # previous account must not leave through the new account's IP). Set before any request.
+        owner_proxy = AccountStore(os.path.dirname(CONFIG_PATH)).net_proxy_for_cookies(self.cookies_path)
+        if owner_proxy is not None:
+            net_proxy.apply(self.s, owner_proxy)
+        self.proxy_url = net_proxy.active_url() if owner_proxy is None else net_proxy.to_url(owner_proxy)
         self.s.headers.update(build_common_headers(self.s))
         if self.client.kind == 'mobile':
             self.s._tiktok_tnc_params = {key: value for key, value in self.client.mobile_params(
@@ -551,7 +567,6 @@ class Stream:
         self.roomId = ""
         self.streamId = ""
         self._cached_live_studio_version = None
-        self.cookies_path = _normalize_configured_path(cookies_path or _configured_cookies_path())
         with open(self.cookies_path, "r", encoding="utf-8") as file:
             cookies_file = json.load(file)
 
@@ -3356,6 +3371,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self._agent_sync_pending = False   # a state event arrived while a foreground task ran
         self.account = self._pick_account(account_id)
         self.account_id = self.account["id"]
+        _bind_account_proxy(self.account)
         self._duplicate_account_warned = False
         self.cookie_file_path = self.account_store.cookies_path(self.account)
         self.rapidapi_key = _configured_rapidapi_key()
@@ -5908,6 +5924,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         self.device_setup_status.hide()
         self.retry_devices_button.hide()
         self.account, self.account_id = account, account["id"]
+        _bind_account_proxy(account)  # spec 005: before the requests below
         self.cookie_file_path = self.account_store.cookies_path(account)
         self.load_config()
         self._update_window_title()

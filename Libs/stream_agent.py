@@ -28,6 +28,7 @@ from Libs.client_profiles import device_records, mobile_record_defaults, normali
 from Libs.error_reporting import OperationError
 from Libs.gui_tasks import BackgroundTask, Work, reap_processes
 from Libs.mobile_dual_layout import distinct_push_urls
+from Libs import net_proxy
 
 log = logging.getLogger("stream_agent")
 
@@ -749,9 +750,14 @@ def run_agent(account_id, deps):
     code = EXIT_OK
     try:
         store = AccountStore(user_data_dir())
-        if store.get(account_id) is None:
+        account = store.get(account_id)
+        if account is None:
             log.info("unknown account %s", account_id)
             return EXIT_NO_ACCOUNT
+        try:
+            net_proxy.set_active(account.get("net_proxy", ""))  # spec 005: every TikTok call of this agent
+        except ValueError:
+            log.info("invalid proxy for %s", account_id)  # sessions will refuse to start: never go direct
         hold_running_mutex()
         app = QCoreApplication.instance() or QCoreApplication(sys.argv)
         holder = {}

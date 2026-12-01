@@ -11,6 +11,7 @@ try:
 except Exception:
     curl_requests = None
 
+from . import net_proxy
 from .log_encrypt_codec import DEFAULT_LOG_ENCRYPT_KEY, log_encrypt
 from .mobile_device_gen import register_mobile_device_identifiers
 from .domain_routing import (
@@ -26,8 +27,8 @@ MIN_LIVE_STUDIO_VERSION = "1.27.0"
 
 def _new_http_session():
     if curl_requests is not None:
-        return curl_requests.Session(impersonate="chrome")
-    return requests.session()
+        return net_proxy.apply(curl_requests.Session(impersonate="chrome"))
+    return net_proxy.apply(requests.session())
 
 
 def _version_tuple(value):

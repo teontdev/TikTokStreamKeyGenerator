@@ -251,12 +251,13 @@ def prepare_mobile_registration(record, *, timestamp_ms=None, req_id=None,
 
 
 def _new_http_session():
+    from . import net_proxy
     try:
         from curl_cffi import requests as curl_requests
     except ImportError:
         import requests
-        return requests.Session()
-    return curl_requests.Session(impersonate='chrome')
+        return net_proxy.apply(requests.Session())
+    return net_proxy.apply(curl_requests.Session(impersonate='chrome'))
 
 
 def register_mobile_device(record, *, session=None, prepare=None, timeout=25):

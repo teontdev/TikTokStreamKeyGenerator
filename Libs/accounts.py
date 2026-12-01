@@ -208,10 +208,11 @@ class AccountStore:
         if not path:
             return None
         target = os.path.normcase(os.path.abspath(path))
-        for account in self.load():
-            if os.path.normcase(os.path.abspath(self.cookies_path(account))) == target:
-                return account.get("net_proxy") or ""
-        return None
+        found = {account.get("net_proxy") or "" for account in self.load()
+                 if os.path.normcase(os.path.abspath(self.cookies_path(account))) == target}
+        if len(found) > 1:  # spec 005 D4: owners disagree, so refuse rather than maybe going direct
+            raise AccountStoreError("Several accounts share this cookies file with different proxies.")
+        return found.pop() if found else None
 
     def relative_cookies_path(self, path):
         absolute = os.path.abspath(path)
