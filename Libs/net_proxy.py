@@ -62,6 +62,24 @@ def active_url():
     return to_url(_active)
 
 
+def check_exit_ip(text, timeout=10):
+    """Exit IP seen by an HTTPS server when going through ``text`` ('' = direct). Errors never carry the proxy URL."""
+    import ipaddress
+    import requests
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            apply(session, text)
+            response = session.get("https://api.ipify.org?format=json", timeout=timeout)
+            response.raise_for_status()
+            return str(ipaddress.ip_address(response.json()["ip"]))
+    except requests.exceptions.ProxyError as exc:
+        failure = f"Proxy connection failed ({type(exc).__name__})"
+    except Exception as exc:
+        failure = f"IP check failed ({type(exc).__name__})"
+    raise RuntimeError(failure)  # outside except (BUG-001): no __context__ whose frames hold the password
+
+
 def apply(session, text=None):
     """Attach a proxy. ``None`` = process default; ``''`` = direct for this session even if a default exists."""
     url = active_url() if text is None else to_url(text)

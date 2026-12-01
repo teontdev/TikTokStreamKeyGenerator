@@ -1,5 +1,8 @@
+import socketserver
+import threading
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from Libs import net_proxy
 
@@ -77,6 +80,64 @@ class ApplyTests(unittest.TestCase):
             net_proxy.set_active("garbage")
         with self.assertRaises(ValueError):  # fail closed: never fall back to the previous account's proxy
             net_proxy.apply(self.session())
+
+
+class FakeSession:
+    instances = []
+    payload = {"ip": "9.9.9.9"}
+
+    def __init__(self):
+        self.proxies, self.trust_env, self.calls = {}, True, []
+        FakeSession.instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: FakeSession.payload)
+
+
+class CheckExitIpTests(unittest.TestCase):
+    def test_direct_uses_no_proxy(self):
+        FakeSession.instances, FakeSession.payload = [], {"ip": "9.9.9.9"}
+        with patch("requests.Session", FakeSession):
+            self.assertEqual(net_proxy.check_exit_ip(""), "9.9.9.9")
+        session = FakeSession.instances[0]
+        self.assertEqual(session.proxies, {})
+        self.assertFalse(session.trust_env)  # system/env proxy must not sneak in
+        self.assertIn("api.ipify.org", session.calls[0][0])
+
+    def test_bad_ip_raises(self):
+        FakeSession.payload = {"ip": "not-ip"}
+        with patch("requests.Session", FakeSession), self.assertRaises(RuntimeError):
+            net_proxy.check_exit_ip("")
+
+    def test_invalid_stored_proxy_raises_runtime_error(self):
+        with self.assertRaises(RuntimeError) as caught:
+            net_proxy.check_exit_ip("1.2.3.4:80:onlyuser")
+        self.assertNotIn("onlyuser", str(caught.exception))
+
+    def test_proxy_refusing_connect_never_leaks_password(self):
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.recv(4096)
+                self.request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with self.assertRaises(RuntimeError) as caught:
+            net_proxy.check_exit_ip(f"127.0.0.1:{server.server_address[1]}:user:secretpw", timeout=5)
+        self.assertNotIn("secretpw", str(caught.exception))
+        self.assertNotIn("127.0.0.1", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertIsNone(caught.exception.__context__)  # no frames holding the password
 
 
 if __name__ == "__main__":

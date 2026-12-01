@@ -62,7 +62,8 @@ Memory áp dụng: `BUG-001` theo tinh thần mở rộng: không log, không in
   - Nếu test tích hợp cho thấy quy tắc tách `app`/`tcurl` trong spec không khớp ffmpeg thì sửa `push_target` theo hành vi thật của ffmpeg và ghi lại lệch spec trong Kết quả.
   - Verification: `run_tests.py test_rtmp_tunnel test_stream_agent test_mobile_dual_layout test_error_reporting`
 
-- [ ] **T5 — Giao diện đặt proxy, nút Check IP và README** (spec 3.6, 3.6b, 3.7) · Depends: T2
+- [x] **T5 — Giao diện đặt proxy, nút Check IP và README** (spec 3.6, 3.6b, 3.7) · Depends: T2
+  - Kết quả: implementer (low) + phiên chính (dòng `_bind_account_proxy(fresh)` trong `reload_current_account`). Verification OK: `test_net_proxy test_account_manager_ui test_account_binding test_gui_responsiveness`. Reviewer (Opus): APPROVE; đã sửa câu README hứa "không bao giờ hiện mật khẩu" (hộp Proxy… hiện nguyên chuỗi theo spec), kiểm `is_running` lần nữa sau hộp nhập (D7). Security-auditor: 0 Medium+; đã sửa Low `check_exit_ip` raise ngoài khối `except` (không giữ `__context__` có frame chứa mật khẩu, mẫu BUG-001), Low proxy nhỏ giọt treo Check IP khóa nút đóng hộp thoại (Check IP dùng cờ `checking` riêng, không dùng `busy`), thêm assert `trust_env=False` khi đi thẳng. Chưa làm (chờ Sir quyết): hộp Proxy… hiện mật khẩu dạng chữ thường; xóa proxy không hỏi xác nhận.
   - Người viết: `implementer` effort `low`.
   - Chỉ sửa: `Libs/account_manager_ui.py`, `Libs/net_proxy.py`, `TiktokStreamKeyGenerator.py`, `tests/test_account_manager_ui.py`, `tests/test_net_proxy.py`, `README.md`
   - Cột **Proxy** (chỉ `ip:port` qua `mask`) và nút **Proxy…** theo mẫu `rename` (`Libs/account_manager_ui.py:146`). Nút tắt khi tài khoản đang Running (`is_running`, `:87`).

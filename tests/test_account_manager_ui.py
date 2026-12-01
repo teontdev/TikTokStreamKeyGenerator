@@ -75,6 +75,58 @@ class ManagerTests(unittest.TestCase):
             dialog.rename()
         self.assertEqual(self.store.get(self.first['id'])['label'], 'Renamed')
 
+    def test_proxy_column_shows_only_ip_port(self):
+        self.store.update(self.first['id'], net_proxy='1.2.3.4:80:user:secretpw')
+        dialog = self.dialog()
+        self.assertEqual(dialog.table.item(0, 4).text(), '1.2.3.4:80')
+
+    def test_set_proxy_saves_valid_and_rejects_invalid(self):
+        dialog = self.dialog()
+        with patch.object(ui.QInputDialog, 'getText', return_value=('1.2.3.4:80:u:secretpw', True)):
+            dialog.set_proxy()
+        self.assertEqual(self.store.get(self.first['id'])['net_proxy'], '1.2.3.4:80:u:secretpw')
+        with patch.object(ui.QInputDialog, 'getText', return_value=('1.2.3.4:99999:u:secretpw', True)), \
+             patch.object(ui.QMessageBox, 'critical') as error:
+            dialog.set_proxy()
+        error.assert_called_once()
+        self.assertNotIn('secretpw', str(error.call_args))
+        self.assertEqual(self.store.get(self.first['id'])['net_proxy'], '1.2.3.4:80:u:secretpw')
+
+    def test_running_account_cannot_edit_proxy_but_can_check_ip(self):
+        dialog = self.dialog()
+        with patch.object(dialog, 'is_running', return_value=True):
+            dialog.update_buttons()
+        self.assertFalse(dialog.proxy_button.isEnabled())
+        self.assertTrue(dialog.check_ip_button.isEnabled())
+
+    def test_stalled_check_ip_never_blocks_closing(self):  # a trickling proxy can hold the check for ever
+        dialog = self.dialog()
+        dialog.checking = True
+        with patch.object(type(dialog).__mro__[1], 'reject') as close:
+            dialog.reject()
+        close.assert_called_once()
+
+    def wait_check(self, dialog):
+        import time
+        deadline = time.monotonic() + 5
+        while dialog.checking and time.monotonic() < deadline:
+            self.app.processEvents()
+        self.assertFalse(dialog.checking)
+
+    def test_check_ip_reports_ip_and_errors_without_password(self):
+        self.store.update(self.first['id'], net_proxy='1.2.3.4:80:u:secretpw')
+        dialog = self.dialog()
+        with patch.object(ui.net_proxy, 'check_exit_ip', return_value='9.9.9.9'):
+            dialog.check_ip()
+            self.wait_check(dialog)
+        self.assertIn('9.9.9.9', dialog.status_label.text())
+        self.assertNotIn('secretpw', dialog.status_label.text())
+        with patch.object(ui.net_proxy, 'check_exit_ip', side_effect=RuntimeError('Proxy connection failed (ProxyError)')):
+            dialog.check_ip()
+            self.wait_check(dialog)
+        self.assertIn('IP check failed', dialog.status_label.text())
+        self.assertNotIn('secretpw', dialog.status_label.text())
+
     def test_remove_moves_folder_to_removed_after_confirmation(self):
         other = self.store.create(label='Other', cookies_source=self.cookie_file())
         dialog = self.dialog()

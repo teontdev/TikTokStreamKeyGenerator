@@ -5873,6 +5873,7 @@ class StreamKeyGeneratorWindow(AccentWindow):
         if fresh is None or (fresh == self.account and self.account_id not in cookies_updated):
             return
         self.account = fresh
+        _bind_account_proxy(fresh)  # spec 005 3.6: a proxy edited in Manage accounts applies at once
         self._update_window_title()
         if self.is_live or self._foreground_task:
             return  # new cookies are picked up the next time this account is selected

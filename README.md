@@ -164,6 +164,16 @@ Use **Manage accounts** to add accounts (from a cookies file, from LIVE Studio, 
 
 **Settings → Data** moves `config.json`, `accounts.json` and the `accounts/` folder to any folder, for example one on OneDrive. Stop all live streams first; the data is copied (never overwritten) and the panel restarts. Logs and lock files always stay next to the app. OneDrive does not lock files between computers: never run the same account on two machines at the same time.
 
+## Per-account proxy
+
+Each account can use its own HTTP proxy for its TikTok traffic. Open **Manage accounts**, select the account, click **Proxy…** and enter `ip:port` or `ip:port:user:pass` (HTTP CONNECT proxies only; leave empty for no proxy). The table, status line and logs show only `ip:port`; the **Proxy…** dialog shows the full stored value, password included, so do not open it while sharing your screen.
+
+- A broken proxy is an error: the account never falls back to a direct connection.
+- RapidAPI, Telegram and the updater always go direct.
+- The proxy cannot be edited while the account is **Running** in the background.
+- **Check IP** shows the exit IP seen through the proxy (HTTPS port 443 only). The RTMP port may be filtered separately, so also check the proxy server (for example 3proxy) allows it.
+- See `specs/005-per-account-http-proxy.md` section 5 for the known limits.
+
 ## Telegram alerts
 
 The app can message you about a new TikTok violation, a restricted account, or a live that TikTok ended. The bot token is compiled into the build from a git-ignored `_telegram_secret.py` in the project root:
