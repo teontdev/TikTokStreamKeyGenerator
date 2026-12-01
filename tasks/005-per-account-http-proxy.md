@@ -42,14 +42,15 @@ Memory áp dụng: `BUG-001` theo tinh thần mở rộng: không log, không in
   - Verification: `run_tests.py test_net_proxy test_net_proxy_http test_client_modes test_stream_agent test_account_binding test_region_context test_device_setup`
   - Lưu ý: `test_client_modes` đang có thay đổi chưa commit của việc khác; nếu nó fail vì lý do không liên quan thì ghi rõ trong Kết quả, không sửa hộ.
 
-- [ ] **T3 — Kênh chat WebSocket qua proxy** (spec 3.4) · Depends: T2
+- [ ] **T3 — Kênh chat WebSocket qua proxy** (spec 3.4) · Depends: T2, T4
   - Người viết: tự làm (khoảng 5 dòng).
   - Chỉ sửa: `Libs/live_chat.py`, `tests/test_live_chat.py`
-  - `Libs/live_chat.py:427`: thêm `proxy=<url>` vào lời gọi `self.connector(...)` chỉ khi `getattr(stream, 'proxy_url', '')` khác rỗng; rỗng thì không truyền khóa `proxy`.
+  - `Libs/live_chat.py:427`: khi `stream.proxy_url` khác rỗng, tự mở đường ống CONNECT bằng `rtmp_tunnel.open_upstream(proxy_url, host, 443, False)` rồi truyền `sock=` cho `self.connector(...)`; rỗng thì không truyền `sock`/`proxy`. Không dùng `proxy=` của websockets vì nó không giải mã `%xx` trong user/pass (mật khẩu có `@ : / …` sẽ bị 407 mãi) — security-auditor phát hiện khi review. Đọc `stream.proxy_url` trực tiếp (không `getattr` mặc định rỗng) để thiếu thuộc tính thì lỗi chứ không đi thẳng.
   - Test: spec mục 4, điểm 4.
   - Verification: `run_tests.py test_live_chat`
 
-- [ ] **T4 — Đường hầm RTMP qua proxy cho ffmpeg đẩy video** (spec 3.5) · Depends: T1
+- [x] **T4 — Đường hầm RTMP qua proxy cho ffmpeg đẩy video** (spec 3.5) · Depends: T1
+  - Kết quả: implementer (high) + phiên chính (phần agent). Verification OK: `test_rtmp_tunnel test_stream_agent test_mobile_dual_layout test_error_reporting test_release_build test_live_chat`; test tích hợp ffmpeg **có chạy** (không skip): server RTMP tối giản ghi lệnh `connect`, so `app`/`tcUrl` đẩy thẳng và qua đường hầm cho `/game/key`, `/game/key?sign=..`, `/a/b/key` → khớp. Lệch spec: `tcurl` luôn ghi port (`rtmp://h:1935/game`) vì ffmpeg `rtmpproto.c` luôn ghi port. Reviewer (Opus) vòng 1 REQUEST CHANGES (tcurl thiếu port, test tích hợp không chứng minh parity, thiếu test nối env→Tunnel) → đã sửa, vòng 2 APPROVE. Security-auditor: 2 Low đã sửa (`main()` pop `TTSKG_PUSH_PROXY` để ffmpeg con không kế thừa mật khẩu; `Tunnel` chỉ nhận đúng 1 client rồi đóng listener). Thêm keepalive TCP cho upstream, `shortcut:` cho SSLSocket dùng chung 2 luồng (rtmps) và không half-close. Còn tồn (có từ trước, ngoài phạm vi): log SEI và `sei_proxy_boot.log` ghi nguyên URL đẩy có chữ ký.
   - Người viết: `implementer` effort `high` (socket, luồng, TLS, fail-closed).
   - Chỉ sửa: `Libs/rtmp_tunnel.py` (mới), `Libs/ffmpeg_sei_proxy.py`, `Libs/stream_agent.py`, `Libs/release_smoke.py`, `tests/test_rtmp_tunnel.py` (mới), `tests/test_stream_agent.py`
   - `Libs/rtmp_tunnel.py`: `push_target`, `open_upstream`, `Tunnel` theo spec 3.5. Chỉ thư viện chuẩn. Không có nhánh nối thẳng tới TikTok trong bất kỳ trường hợp lỗi nào.

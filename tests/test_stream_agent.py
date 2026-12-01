@@ -394,6 +394,48 @@ class AgentTests(unittest.TestCase):
         command = self.agent._proxy_command(spec, 'ffmpeg', 'rtmp://in', 'rtmp://out', 'sei.log', '1920x1080')
         self.assertEqual(command[command.index('--config-path') + 1], self.store.profile_path(self.account['id']))
 
+    def test_push_proxy_reaches_the_child_by_env_never_argv_or_log(self):  # spec 005 3.5
+        self.start()
+        self.agent.deps.runtime_base_dir = lambda: os.getcwd()
+        seen = {}
+
+        def fake_popen(command, **kwargs):
+            seen.update(command=command, env=kwargs['env'])
+            raise OSError('stop before spawning')
+
+        for net, expected in (('1.2.3.4:8080:u:secretpw', 'http://u:secretpw@1.2.3.4:8080'), ('', None)):
+            with self.subTest(net=net), patch.dict(self.agent._ctx.account, net_proxy=net), \
+                    patch.dict(os.environ, TTSKG_PUSH_PROXY='http://stale'), \
+                    patch.object(sa.subprocess, 'Popen', side_effect=fake_popen), self.assertRaises(OSError):
+                spec = SimpleNamespace(ctx=self.agent._ctx, anchor_id='3003', room_id='1001')
+                sa.StreamAgent._launch_one(self.agent, spec, 'ffmpeg', 'primary', 19500, 'rtmp://out',
+                                           '1920x1080', 'live', 'obs', 'ffmpeg_proxy.log', 'sei.log')
+            self.assertEqual(seen['env'].get('TTSKG_PUSH_PROXY'), expected)
+            self.assertNotIn('secretpw', ' '.join(seen['command']))
+            for log in Path(self.agent.deps.runtime_logs_dir()).glob('ffmpeg_proxy*.log'):
+                self.assertNotIn('secretpw', log.read_text(encoding='utf-8'))
+
+    def test_invalid_push_proxy_fails_closed(self):
+        self.start()
+        self.agent.deps.runtime_base_dir = lambda: os.getcwd()
+        spec = SimpleNamespace(ctx=self.agent._ctx, anchor_id='3003', room_id='1001')
+        with patch.dict(self.agent._ctx.account, net_proxy='garbage:u:secretpw'), \
+                patch.object(sa.subprocess, 'Popen') as popen, self.assertRaises(ValueError) as raised:
+            sa.StreamAgent._launch_one(self.agent, spec, 'ffmpeg', 'primary', 19500, 'rtmp://out',
+                                       '1920x1080', 'live', 'obs', 'ffmpeg_proxy.log', 'sei.log')
+        popen.assert_not_called()
+        self.assertNotIn('secretpw', str(raised.exception))
+
+    def test_bare_ffmpeg_fallback_refuses_an_account_with_a_proxy(self):
+        self.start()
+        self.agent.deps.runtime_base_dir = lambda: self.root  # no Libs/ffmpeg_sei_proxy.py here
+        spec = SimpleNamespace(ctx=self.agent._ctx, anchor_id='3003', room_id='1001')
+        with patch.dict(self.agent._ctx.account, net_proxy='1.2.3.4:8080'), self.assertRaises(RuntimeError):
+            self.agent._proxy_command(spec, 'ffmpeg', 'rtmp://in', 'rtmp://out', 'sei.log', '1920x1080')
+        with patch.dict(self.agent._ctx.account, net_proxy=''):
+            self.assertEqual(self.agent._proxy_command(spec, 'ffmpeg', 'rtmp://in', 'rtmp://out', 'sei.log',
+                                                       '1920x1080')[0], 'ffmpeg')
+
     def test_proxy_start_disk_error_keeps_neutral_context_and_the_cause(self):
         disk_error = OSError(errno.ENOSPC, 'No space left on device')
         with patch.object(self.agent, '_launch_one', side_effect=disk_error):
@@ -433,7 +475,8 @@ class AgentTests(unittest.TestCase):
                       f"write_proxy_error(sys.argv[-1], {constructor}); sys.exit(1)")
             command = [sys.executable, '-c', script, '--output-url', 'fixture']
             with patch.object(self.agent, '_proxy_command', return_value=command),                  patch.object(self.agent, '_wait_for_listener', side_effect=lambda proxy: proxy.process.wait(5) and False),                  self.assertRaises(RuntimeError) as raised:
-                sa.StreamAgent._launch_one(self.agent, None, 'ffmpeg', 'primary', 19500, 'rtmp://out', '1920x1080',
+                sa.StreamAgent._launch_one(self.agent, SimpleNamespace(ctx=SimpleNamespace(account={})), 'ffmpeg',
+                                           'primary', 19500, 'rtmp://out', '1920x1080',
                                            'live', 'obs', 'ffmpeg_proxy.log', 'sei.log')
             cause = hosted_signer_failure(raised.exception)
             self.assertEqual(cause.kind if cause else '', SignerFailureKind.QUOTA if is_api else '')

@@ -23,7 +23,7 @@ def run(log=None):
         raise RuntimeError('Release smoke test requires the hosted signing backend')
     for name in ('mobile_device_gen', 'client_profiles', 'live_chat', 'campaign_ui',
                  'studio_import_ui', 'ffmpeg_sei_proxy', 'gui_tasks', 'error_reporting',
-                 'viewer_contributions_ui'):
+                 'viewer_contributions_ui', 'net_proxy', 'rtmp_tunnel'):
         importlib.import_module('Libs.' + name)
     checkpoint('Creating QApplication')
     app = QApplication.instance() or QApplication([])

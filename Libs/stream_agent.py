@@ -423,6 +423,8 @@ class StreamAgent(QObject):
         sei_proxy = os.path.join(deps.runtime_base_dir(), "Libs", "ffmpeg_sei_proxy.py")
         if os.path.exists(sei_proxy):
             return [sys.executable, sei_proxy, *args]
+        if ctx.account.get("net_proxy"):  # spec 005 D4: bare ffmpeg cannot use the proxy tunnel; never push direct
+            raise RuntimeError("This account uses a proxy, but the SEI proxy helper is missing.")
         return [ffmpeg_path, "-hide_banner", "-loglevel", "info", "-rtmp_listen", "1", "-timeout",
                 str(deps.proxy.LISTEN_TIMEOUT_SECONDS), "-i", local_url, "-map", "0:v:0", "-map", "0:a:0?",
                 "-c", "copy", "-map_metadata", "-1", "-f", "flv", target_url]
@@ -476,6 +478,10 @@ class StreamAgent(QObject):
             if os.name == "nt":
                 flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
             env = os.environ.copy()
+            env.pop("TTSKG_PUSH_PROXY", None)
+            proxy_url = net_proxy.to_url(spec.ctx.account.get("net_proxy"))  # invalid value raises: fail closed
+            if proxy_url:  # spec 005: env, not argv, because the command line is logged
+                env["TTSKG_PUSH_PROXY"] = proxy_url
             key = deps.rapidapi_key()
             if key:
                 env["RAPIDAPI_KEY"] = key

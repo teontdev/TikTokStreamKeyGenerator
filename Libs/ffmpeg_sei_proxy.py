@@ -375,7 +375,7 @@ def ffmpeg_listen_cmd(ffmpeg, listen_url, timeout):
     ]
 
 
-def ffmpeg_push_cmd(ffmpeg, output_url):
+def ffmpeg_push_cmd(ffmpeg, output_url, tcurl=None):
     return [
         ffmpeg,
         "-hide_banner",
@@ -395,6 +395,7 @@ def ffmpeg_push_cmd(ffmpeg, output_url):
         "copy",
         "-f",
         "flv",
+        *(["-rtmp_tcurl", tcurl] if tcurl else []),
         output_url,
     ]
 
@@ -584,11 +585,22 @@ def _relay_once(args, signer, log):
     # down server-side, and leave the first real video writing into a
     # dead pipe.
     push_proc = None
+    tunnel = None
 
     def output_factory():
-        nonlocal push_proc, dump_file
+        nonlocal push_proc, dump_file, tunnel
+        output_url, tcurl = args.output_url, None
+        proxy_url = getattr(args, "push_proxy", "")
+        if proxy_url:
+            from urllib.parse import urlsplit
+            from Libs.rtmp_tunnel import Tunnel
+            tunnel = Tunnel(proxy_url, args.output_url, log)
+            output_url, tcurl = tunnel.local_url, tunnel.tcurl
+            proxy = urlsplit(proxy_url)
+            log.write(f"[tunnel] push via proxy {proxy.hostname}:{proxy.port}\n")
+            log.flush()
         push_proc = subprocess.Popen(
-            ffmpeg_push_cmd(args.ffmpeg, args.output_url),
+            ffmpeg_push_cmd(args.ffmpeg, output_url, tcurl),
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
             creationflags=_subprocess_creationflags(),
@@ -617,6 +629,8 @@ def _relay_once(args, signer, log):
                 pass
         _terminate_process(listen_proc)
         _terminate_process(push_proc)
+        if tunnel is not None:
+            tunnel.close()
 
     listen_code = listen_proc.wait() if listen_proc is not None else 0
     push_code = push_proc.wait() if push_proc is not None else 0
@@ -642,6 +656,8 @@ def main():
     parser.add_argument("--error-report", default="")
     parser.add_argument("--dump-output-flv", default="")
     args = parser.parse_args()
+    # Take the proxy password out of the environment so the ffmpeg children never inherit it.
+    args.push_proxy = os.environ.pop("TTSKG_PUSH_PROXY", "")
 
     if args.input_flv == "listen" and not args.listen_url:
         parser.error("--listen-url is required when --input-flv=listen")
